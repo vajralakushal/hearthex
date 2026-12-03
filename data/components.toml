@@ -1,0 +1,47 @@
+# Base-game components. Names follow R-01: colors, not the rulebook's food/object names.
+
+game = "Hearthex"
+rules_version = "1.1"
+
+[colors]
+# color = ability (R-03 confirmed by Kushal)
+yellow     = "pull another token, place it, may fire it"
+sky = "pull 3, place 1, return 2; placed token does not fire"
+red        = "move 1 adjacent token to any permissible space"
+navy       = "move 1 or 2 adjacent tokens 1 space each"
+purple     = "swap the top tokens of any 2 spaces"
+green      = "fire 1 adjacent token"
+
+[solid_tokens]
+per_color = 6          # 36 total
+on_board_at_setup = 1  # per color, on the 6 starting spaces (never a hybrid)
+extras = 1             # per color, set aside (never a hybrid)
+
+# All 6 confirmed by Kushal and by the box art.
+[[hybrid_tokens]]
+colors = ["yellow", "red"]
+[[hybrid_tokens]]
+colors = ["yellow", "sky"]
+[[hybrid_tokens]]
+colors = ["red", "green"]
+[[hybrid_tokens]]
+colors = ["navy", "purple"]
+[[hybrid_tokens]]
+colors = ["sky", "navy"]
+[[hybrid_tokens]]
+colors = ["purple", "green"]
+
+[coins]
+per_player = 3
+value_at_end = 1
+
+[hand]
+size = 2
+
+[stack]
+max_height = 3
+
+[fire_up_chart]
+# R-06, highest first. Matches the rulebook example (light blue beats navy).
+order = ["yellow", "sky", "red", "navy", "purple", "green"]
+confirmed = true
