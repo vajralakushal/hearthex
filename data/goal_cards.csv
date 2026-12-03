@@ -1,0 +1,43 @@
+id,shape,a,b,c,points,notes
+1,line,red,red,green,2,from photo
+2,line,yellow,yellow,navy,2,from photo
+3,line,sky,sky,purple,2,from photo
+4,line,purple,purple,red,2,from photo
+5,line,purple,purple,sky,2,from photo
+6,line,navy,navy,red,2,from photo
+7,line,yellow,yellow,green,2,from photo
+8,line,red,red,sky,2,from photo
+9,line,navy,navy,yellow,2,from photo
+10,line,red,red,navy,2,from photo
+11,line,purple,purple,yellow,2,from photo
+12,line,navy,navy,sky,2,from photo
+13,line,yellow,yellow,purple,2,from photo
+14,line,navy,navy,purple,2,from photo
+15,line,green,green,sky,2,from photo
+16,line,sky,sky,navy,2,from photo
+17,line,green,green,red,2,from photo
+18,line,green,green,purple,2,from photo
+19,line,purple,purple,navy,2,from photo
+20,line,sky,sky,red,2,from photo
+21,line,sky,sky,green,2,from photo
+22,line,purple,purple,green,2,from photo
+23,line,red,red,purple,2,from photo
+24,line,sky,sky,yellow,2,from photo
+25,line,navy,navy,green,2,from photo
+26,line,yellow,yellow,red,2,from photo
+27,line,red,red,yellow,2,from photo
+28,line,green,green,navy,2,from photo
+29,line,green,green,yellow,2,from photo
+30,line,yellow,yellow,sky,2,confirmed by Kushal
+31,line,yellow,yellow,yellow,3,single-color: 3 points (Kushal)
+32,line,red,red,red,3,single-color: 3 points (Kushal)
+33,line,sky,sky,sky,3,single-color: 3 points (Kushal)
+34,line,navy,navy,navy,3,single-color: 3 points (Kushal)
+35,line,purple,purple,purple,3,single-color: 3 points (Kushal)
+36,line,green,green,green,3,single-color: 3 points (Kushal)
+37,triangle,yellow,yellow,yellow,3,single-color: 3 points (Kushal)
+38,triangle,red,red,red,3,single-color: 3 points (Kushal)
+39,triangle,sky,sky,sky,3,single-color: 3 points (Kushal)
+40,triangle,navy,navy,navy,3,single-color: 3 points (Kushal)
+41,triangle,purple,purple,purple,3,single-color: 3 points (Kushal)
+42,triangle,green,green,green,3,single-color: 3 points (Kushal)
