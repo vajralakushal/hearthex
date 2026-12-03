@@ -1,7 +1,8 @@
 //! The scenarios of `GOLDEN_SCENARIOS.md` that this engine can play so far. Kushal wrote the
 //! expected outcomes. Never change them to make a test pass: if the engine disagrees, ask.
 //!
-//! G-01, G-02, G-03, G-05 and G-06 need abilities or coins and are not written yet.
+//! G-06 Part A is here. G-06 Part B needs the Green ability, and G-01, G-02, G-03 and G-05 need
+//! abilities or coins, so they are not written yet.
 
 #[path = "common/sketch.rs"]
 mod sketch;
@@ -75,4 +76,37 @@ fn g04_with_the_navy_covered_card_2_is_not_legal() {
     assert!(!state.legal_actions().contains(&Action::ScoreCard(card(2))));
     // Card 8 does not depend on (0,0), so it is still scorable.
     assert!(state.legal_actions().contains(&Action::ScoreCard(card(8))));
+}
+
+/// G-06 Part A: "Start: (2,-2), (1,-2), (1,-1), (2,-1) are all empty. P1 has pulled a solid Red.
+/// Action: P1 places the Red at (2,-2). Expected: placing is legal. Fire is not offered, because
+/// no token is adjacent to the Red."
+#[test]
+fn g06_part_a_a_red_with_no_neighbour_can_be_placed_but_not_fired() {
+    let mut state = Position::new()
+        .phase(Phase::Place)
+        .to_move(Player::One)
+        .held(solid(Color::Red))
+        .build()
+        .expect("G-06 Part A start is a valid position");
+    for (q, r) in [(2, -2), (1, -2), (1, -1), (2, -1)] {
+        assert!(state.stack(at(q, r)).is_empty(), "({q},{r}) starts empty");
+    }
+    assert_eq!(state.held().len(), 1);
+    assert_eq!(state.held()[0].kind(), solid(Color::Red));
+
+    // Placing is legal.
+    assert!(state.legal_actions().contains(&Action::Space(at(2, -2))));
+    apply_all(&mut state, &[Action::Space(at(2, -2))]);
+    assert_eq!(
+        state.stack(at(2, -2)).top().map(|t| t.kind()),
+        Some(solid(Color::Red))
+    );
+
+    // Fire is not offered: the player may only decline.
+    assert_eq!(state.phase(), Phase::AfterPlace);
+    assert_eq!(state.legal_actions(), [Action::Done]);
+    for color in Color::ALL {
+        assert!(!state.legal_actions().contains(&Action::Fire(color)));
+    }
 }

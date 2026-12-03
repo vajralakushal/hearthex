@@ -291,14 +291,98 @@ fn more_coins_than_a_player_starts_with_is_an_error() {
 }
 
 #[test]
-fn only_turn_start_score_and_last_chance_can_be_built() {
+fn only_the_phases_a_test_can_start_in_can_be_built() {
+    let held = solid(Red);
     for phase in Phase::ALL {
-        let result = Position::new().phase(phase).build();
+        let without_held = Position::new().phase(phase).build();
         match phase {
-            Phase::TurnStart | Phase::Score | Phase::LastChance => assert!(result.is_ok()),
-            other => assert_eq!(result.unwrap_err(), PositionError::UnsupportedPhase(other)),
+            Phase::TurnStart | Phase::Score | Phase::LastChance => {
+                assert!(without_held.is_ok(), "{phase:?}")
+            }
+            // A pulled token is part of the position, so `Place` needs one.
+            Phase::Place => assert_eq!(without_held.unwrap_err(), PositionError::NoHeldToken),
+            other => assert_eq!(
+                without_held.unwrap_err(),
+                PositionError::UnsupportedPhase(other)
+            ),
+        }
+        let with_held = Position::new().phase(phase).held(held).build();
+        match phase {
+            Phase::Place => assert!(with_held.is_ok()),
+            Phase::TurnStart | Phase::Score | Phase::LastChance => {
+                assert_eq!(with_held.unwrap_err(), PositionError::HeldTokenOutsidePlace)
+            }
+            other => assert_eq!(
+                with_held.unwrap_err(),
+                PositionError::UnsupportedPhase(other)
+            ),
         }
     }
+}
+
+#[test]
+fn a_held_token_is_in_the_players_hand_and_nowhere_else() {
+    let hybrid = TokenKind::hybrid(0).unwrap();
+    let state = Position::new()
+        .phase(Phase::Place)
+        .to_move(Two)
+        .held(hybrid)
+        .stack(at(0, 0), &[solid(Navy)])
+        .build()
+        .unwrap();
+    assert_eq!(state.phase(), Phase::Place);
+    assert_eq!(state.to_move(), Two);
+    assert_eq!(kinds_of(state.held()), [hybrid]);
+    // The only copy of the hybrid is held, so the bag, the board and the extras have none.
+    let elsewhere: Vec<TokenKind> = kinds_of(state.bag())
+        .into_iter()
+        .chain(kinds_of(state.extras()))
+        .chain(kinds_on(&state, at(0, 0)))
+        .collect();
+    assert_eq!(count(&elsewhere, hybrid), 0);
+    assert_eq!(state.bag().len(), 42 - 6 - 1 - 1);
+    check_all(&state);
+}
+
+#[test]
+fn a_held_token_counts_against_the_tokens_that_exist() {
+    let result = Position::new()
+        .phase(Phase::Place)
+        .held(solid(Red))
+        .stack(at(0, 0), &[solid(Red); 3])
+        .stack(at(1, 0), &[solid(Red); 3])
+        .build();
+    assert_eq!(
+        result.unwrap_err(),
+        PositionError::TooManyTokens {
+            kind: solid(Red),
+            wanted: 7,
+            available: 6
+        }
+    );
+}
+
+#[test]
+fn a_held_token_that_was_the_last_in_the_bag_has_triggered_the_end() {
+    // The held token was the last one in the bag, so the end is already triggered.
+    let kept = [solid(Yellow)];
+    let extras = Color::ALL.map(solid);
+    let mut leftover: Vec<TokenKind> = TokenId::all().map(TokenId::kind).collect();
+    for kind in kept.iter().chain(&extras) {
+        let at = leftover.iter().position(|k| k == kind).unwrap();
+        leftover.remove(at);
+    }
+    let mut position = Position::new()
+        .phase(Phase::Place)
+        .held(solid(Yellow))
+        .bag(&[])
+        .extras(&extras);
+    for (i, kinds) in leftover.chunks(3).enumerate() {
+        position = position.stack(SpaceId::new(i).unwrap(), kinds);
+    }
+    let state = position.build().unwrap();
+    assert!(state.bag().is_empty());
+    assert!(state.end_triggered());
 }
 
 #[test]
