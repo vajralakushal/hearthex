@@ -4,8 +4,11 @@
 //! Coordinates are written out by hand from the diagram in `README.md`, whose six touching hexes
 //! of `(q, r)` are `(q+1, r)`, `(q-1, r)`, `(q, r+1)`, `(q, r-1)`, `(q+1, r-1)`, `(q-1, r+1)`.
 
+#[path = "common/offers.rs"]
+mod offers;
 #[path = "common/sketch.rs"]
 mod sketch;
+use offers::Offers;
 
 use hearthex_core::{
     Action, Color, GameState, IllegalAction, Phase, Player, Position, SpaceId, TokenId, TokenKind,
@@ -78,7 +81,7 @@ fn assert_rejected_and_unchanged(state: &GameState, action: Action) {
 
 fn fire_actions(state: &GameState) -> Vec<Action> {
     state
-        .legal_actions()
+        .offers()
         .into_iter()
         .filter(|a| matches!(a, Action::Fire(_)))
         .collect()
@@ -103,14 +106,14 @@ fn refs(stacks: &[(SpaceId, Vec<TokenKind>)]) -> Vec<(SpaceId, &[TokenKind])> {
 #[test]
 fn a_solid_purple_offers_fire_purple_or_done() {
     let state = after_placing(solid(Purple), at(-2, 0), &refs(&spread()));
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Purple)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Purple)]);
 }
 
 #[test]
 fn purple_is_offered_with_no_token_adjacent() {
     // Unlike Red and Navy, Purple needs no neighbour: (-2,0) touches none of the spread tokens.
     let state = after_placing(solid(Purple), at(-2, 0), &refs(&spread()));
-    assert!(state.legal_actions().contains(&Action::Fire(Purple)));
+    assert!(state.offers().contains(&Action::Fire(Purple)));
 }
 
 #[test]
@@ -143,14 +146,14 @@ fn a_purple_alone_on_the_board_has_nothing_to_swap_so_fire_is_not_offered() {
     // Not reachable in a real game, which always starts with 6 tokens that never leave the board.
     // A built position can have it, and the engine must not offer a swap it cannot finish.
     let state = after_placing(solid(Purple), at(0, 0), &[]);
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
     assert_rejected_and_unchanged(&state, Action::Fire(Purple));
 }
 
 #[test]
 fn a_purple_with_one_other_token_can_swap_with_it() {
     let state = after_placing(solid(Purple), at(0, 0), &[(at(2, -2), &[solid(Green)])]);
-    assert!(state.legal_actions().contains(&Action::Fire(Purple)));
+    assert!(state.offers().contains(&Action::Fire(Purple)));
 }
 
 #[test]
@@ -188,11 +191,8 @@ fn done_is_not_legal_in_either_purple_phase() {
         first_chosen(at(-2, 0), at(2, -2), &refs(&spread())),
     ] {
         assert_rejected_and_unchanged(&state, Action::Done);
-        assert!(!state.legal_actions().contains(&Action::Done));
-        assert!(state
-            .legal_actions()
-            .iter()
-            .all(|a| matches!(a, Action::Space(_))));
+        assert!(!state.offers().contains(&Action::Done));
+        assert!(state.offers().iter().all(|a| matches!(a, Action::Space(_))));
         assert_rejected_and_unchanged(&state, Action::Fire(Purple));
     }
 }
@@ -214,7 +214,7 @@ fn the_first_choice_is_any_occupied_space_the_purple_included() {
     // Occupied: (-2,0) the Purple, (2,-2), (1,1), (0,-1). Every other space is empty.
     let state = purple_fired(at(-2, 0), &refs(&spread()));
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         spaces(&[at(-2, 0), at(2, -2), at(1, 1), at(0, -1)])
     );
 }
@@ -223,10 +223,7 @@ fn the_first_choice_is_any_occupied_space_the_purple_included() {
 fn the_second_choice_is_any_other_occupied_space() {
     let state = first_chosen(at(-2, 0), at(2, -2), &refs(&spread()));
     assert_eq!(state.source(), Some(at(2, -2)));
-    assert_eq!(
-        state.legal_actions(),
-        spaces(&[at(-2, 0), at(1, 1), at(0, -1)])
-    );
+    assert_eq!(state.offers(), spaces(&[at(-2, 0), at(1, 1), at(0, -1)]));
 }
 
 #[test]
@@ -260,7 +257,7 @@ fn choosing_the_first_space_remembers_it_and_moves_nothing() {
 fn the_choices_are_not_limited_to_the_neighbours_of_the_purple() {
     // (2,-2) is four hexes from the Purple on (-2,0).
     let state = purple_fired(at(-2, 0), &refs(&spread()));
-    assert!(state.legal_actions().contains(&Action::Space(at(2, -2))));
+    assert!(state.offers().contains(&Action::Space(at(2, -2))));
 }
 
 // ---- The swap (L6) ------------------------------------------------------------------------
@@ -337,7 +334,7 @@ fn two_tokens_of_the_same_kind_may_be_swapped() {
         (at(-1, 0), &[solid(Red)][..]),
     ];
     let mut state = first_chosen(at(2, -2), at(1, 0), &others);
-    assert!(state.legal_actions().contains(&Action::Space(at(-1, 0))));
+    assert!(state.offers().contains(&Action::Space(at(-1, 0))));
     let red_a = state.stack(at(1, 0)).top().unwrap();
     let red_b = state.stack(at(-1, 0)).top().unwrap();
     assert_ne!(red_a, red_b);
@@ -380,7 +377,7 @@ fn a_purple_hybrid_fires_as_a_purple() {
     let mut state = after_placing(hybrid(PURPLE_GREEN), at(-2, 0), &refs(&spread()));
     apply_all(&mut state, &[Action::Fire(Purple)]);
     assert_eq!(state.phase(), Phase::PurpleFirst);
-    assert_eq!(state.legal_actions().len(), 4);
+    assert_eq!(state.offers().len(), 4);
 }
 
 // ---- Scoring after the swap (§4.2) --------------------------------------------------------
@@ -406,7 +403,7 @@ fn card_1_start() -> GameState {
 fn a_card_whose_pattern_only_exists_after_the_swap_can_be_scored() {
     let mut skipped = card_1_start();
     apply_all(&mut skipped, &[Action::Done]);
-    assert_eq!(skipped.legal_actions(), [Action::Done], "no pattern yet");
+    assert_eq!(skipped.offers(), [Action::Done], "no pattern yet");
 
     // Swapping the Navy on (1,0) with the Green on (0,1) gives (-1,0) (0,0) (1,0) = R, R, G.
     let mut state = card_1_start();
@@ -419,10 +416,7 @@ fn a_card_whose_pattern_only_exists_after_the_swap_can_be_scored() {
         ],
     );
     assert_eq!(state.phase(), Phase::Score);
-    assert_eq!(
-        state.legal_actions(),
-        [Action::Done, Action::ScoreCard(card(1))]
-    );
+    assert_eq!(state.offers(), [Action::Done, Action::ScoreCard(card(1))]);
     apply_all(&mut state, &[Action::ScoreCard(card(1))]);
     assert_eq!(state.scored(Player::One), [card(1)]);
 }
@@ -446,10 +440,7 @@ fn a_card_whose_pattern_the_swap_destroyed_cannot_be_scored() {
     };
     let mut skipped = start();
     apply_all(&mut skipped, &[Action::Done]);
-    assert_eq!(
-        skipped.legal_actions(),
-        [Action::Done, Action::ScoreCard(card(1))]
-    );
+    assert_eq!(skipped.offers(), [Action::Done, Action::ScoreCard(card(1))]);
 
     let mut state = start();
     apply_all(
@@ -460,7 +451,7 @@ fn a_card_whose_pattern_the_swap_destroyed_cannot_be_scored() {
             Action::Space(at(0, 1)),
         ],
     );
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
     assert_rejected_and_unchanged(&state, Action::ScoreCard(card(1)));
 }
 
@@ -487,7 +478,7 @@ fn the_covered_tokens_do_not_count_after_a_swap() {
             Action::Space(at(0, 1)),
         ],
     );
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
 }
 
 #[test]

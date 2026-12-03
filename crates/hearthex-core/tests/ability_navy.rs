@@ -5,8 +5,11 @@
 //! of `(q, r)` are `(q+1, r)`, `(q-1, r)`, `(q, r+1)`, `(q, r-1)`, `(q+1, r-1)`, `(q-1, r+1)`, and
 //! no test here asks the engine's `neighbours` for them.
 
+#[path = "common/offers.rs"]
+mod offers;
 #[path = "common/sketch.rs"]
 mod sketch;
+use offers::Offers;
 
 use hearthex_core::{
     Action, Color, GameState, IllegalAction, Phase, Player, Position, SpaceId, TokenId, TokenKind,
@@ -99,7 +102,7 @@ fn assert_rejected_and_unchanged(state: &GameState, action: Action) {
 
 fn fire_actions(state: &GameState) -> Vec<Action> {
     state
-        .legal_actions()
+        .offers()
         .into_iter()
         .filter(|a| matches!(a, Action::Fire(_)))
         .collect()
@@ -141,7 +144,7 @@ fn as_others(stacks: &[(SpaceId, Vec<TokenKind>)]) -> Vec<(SpaceId, &[TokenKind]
 fn a_navy_beside_a_token_that_can_move_offers_fire_navy_or_done() {
     // (1,0) touches (0,0), and has plenty of room around it.
     let state = after_placing(solid(Navy), at(0, 0), &[(at(1, 0), &[solid(Green)])]);
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Navy)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Navy)]);
 }
 
 #[test]
@@ -155,7 +158,7 @@ fn a_navy_with_no_adjacent_token_offers_no_fire() {
         (at(0, 2), &[solid(Green)][..]),
     ];
     let state = after_placing(solid(Navy), at(0, 0), &far);
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
     assert_rejected_and_unchanged(&state, Action::Fire(Navy));
 }
 
@@ -166,7 +169,7 @@ fn a_navy_whose_only_adjacent_tokens_are_boxed_in_offers_no_fire() {
     let stacks = boxed_in_corner();
     let state = after_placing(solid(Navy), at(2, -2), &as_others(&stacks));
     assert_eq!(state.stack(at(2, -2)).len(), 3);
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
     assert_rejected_and_unchanged(&state, Action::Fire(Navy));
 }
 
@@ -181,7 +184,7 @@ fn one_token_that_can_still_move_is_enough_to_offer_fire() {
         }
     }
     let state = after_placing(solid(Navy), at(2, -2), &as_others(&stacks));
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Navy)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Navy)]);
 }
 
 #[test]
@@ -249,7 +252,7 @@ fn a_navy_purple_hybrid_fires_as_a_navy() {
     );
     apply_all(&mut state, &[Action::Fire(Navy)]);
     assert_eq!(state.phase(), Phase::NavyFirstSource);
-    assert_eq!(state.legal_actions(), spaces(&[at(1, 0)]));
+    assert_eq!(state.offers(), spaces(&[at(1, 0)]));
 }
 
 #[test]
@@ -262,7 +265,7 @@ fn only_a_space_is_legal_in_the_first_source_and_destination_phases() {
     ] {
         assert!(
             state
-                .legal_actions()
+                .offers()
                 .iter()
                 .all(|a| matches!(a, Action::Space(_) | Action::Done)),
             "{:?}",
@@ -281,17 +284,17 @@ fn done_is_not_legal_in_the_first_source_or_either_destination_phase() {
     ];
     let first_source = navy_fired(at(0, 0), &others);
     assert_rejected_and_unchanged(&first_source, Action::Done);
-    assert!(!first_source.legal_actions().contains(&Action::Done));
+    assert!(!first_source.offers().contains(&Action::Done));
 
     let first_destination = first_source_chosen(at(0, 0), at(1, 0), &others);
     assert_rejected_and_unchanged(&first_destination, Action::Done);
-    assert!(!first_destination.legal_actions().contains(&Action::Done));
+    assert!(!first_destination.offers().contains(&Action::Done));
 
     let mut second_destination = first_moved(at(0, 0), at(1, 0), at(1, 1), &others);
     apply_all(&mut second_destination, &[Action::Space(at(-1, 0))]);
     assert_eq!(second_destination.phase(), Phase::NavySecondDestination);
     assert_rejected_and_unchanged(&second_destination, Action::Done);
-    assert!(!second_destination.legal_actions().contains(&Action::Done));
+    assert!(!second_destination.offers().contains(&Action::Done));
 }
 
 #[test]
@@ -324,7 +327,7 @@ fn the_first_sources_are_exactly_the_adjacent_tops_that_can_move() {
     ];
     let state = navy_fired(at(1, 0), &others);
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         spaces(&[at(2, 0), at(1, -1), at(0, 1), at(0, 0)])
     );
 }
@@ -332,7 +335,7 @@ fn the_first_sources_are_exactly_the_adjacent_tops_that_can_move() {
 #[test]
 fn the_navy_itself_is_never_a_source() {
     let state = navy_fired(at(0, 0), &[(at(1, 0), &[solid(Green)])]);
-    assert_eq!(state.legal_actions(), spaces(&[at(1, 0)]));
+    assert_eq!(state.offers(), spaces(&[at(1, 0)]));
 }
 
 #[test]
@@ -360,10 +363,7 @@ fn an_adjacent_token_boxed_in_by_full_stacks_is_not_a_source() {
     let state = navy_fired(at(0, 0), &others);
     assert_eq!(state.stack(at(0, 0)).len(), 3);
     // (1,0) is boxed in, so it is missing from this list.
-    assert_eq!(
-        state.legal_actions(),
-        spaces(&[at(-1, 0), at(1, -1), at(0, 1)])
-    );
+    assert_eq!(state.offers(), spaces(&[at(-1, 0), at(1, -1), at(0, 1)]));
     assert_rejected_and_unchanged(&state, Action::Space(at(1, 0)));
 }
 
@@ -403,7 +403,7 @@ fn the_first_destinations_are_exactly_the_spaces_touching_the_source_that_have_r
     ];
     let state = first_source_chosen(at(0, 0), at(1, 0), &others);
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         spaces(&[at(0, 0), at(1, 1), at(1, -1), at(2, -1), at(0, 1)])
     );
     assert_rejected_and_unchanged(&state, Action::Space(at(2, 0)));
@@ -421,7 +421,7 @@ fn a_destination_is_exactly_one_hex_from_the_source() {
 #[test]
 fn the_first_destination_may_be_the_navy_itself() {
     let state = first_source_chosen(at(0, 0), at(1, 0), &[(at(1, 0), &[solid(Green)])]);
-    assert!(state.legal_actions().contains(&Action::Space(at(0, 0))));
+    assert!(state.offers().contains(&Action::Space(at(0, 0))));
 }
 
 #[test]
@@ -435,8 +435,8 @@ fn the_navy_itself_is_not_a_destination_when_its_stack_is_full() {
         ],
     );
     assert_eq!(state.stack(at(0, 0)).len(), 3);
-    assert!(!state.legal_actions().contains(&Action::Space(at(0, 0))));
-    assert_eq!(state.legal_actions().len(), 5);
+    assert!(!state.offers().contains(&Action::Space(at(0, 0))));
+    assert_eq!(state.offers().len(), 5);
 }
 
 #[test]
@@ -519,7 +519,7 @@ fn done_after_the_first_move_stops_the_navy_and_moves_on_to_scoring() {
     let mut state = first_moved(at(0, 0), at(1, 0), at(1, 1), &[(at(1, 0), &[solid(Green)])]);
     let navy = state.firing().unwrap();
     let board = board_of(&state);
-    assert!(state.legal_actions().contains(&Action::Done));
+    assert!(state.offers().contains(&Action::Done));
 
     apply_all(&mut state, &[Action::Done]);
     assert_eq!(state.phase(), Phase::Score);
@@ -547,7 +547,7 @@ fn the_token_uncovered_by_the_first_move_may_be_the_second() {
     );
     let yellow = state.stack(at(1, 0)).top().unwrap();
     assert_eq!(yellow.kind(), solid(Yellow));
-    assert_eq!(state.legal_actions(), spaces_and_done(&[at(1, 0)]));
+    assert_eq!(state.offers(), spaces_and_done(&[at(1, 0)]));
 }
 
 #[test]
@@ -560,7 +560,7 @@ fn the_same_token_cannot_move_twice_even_when_it_is_still_adjacent() {
         (at(-1, 0), &[solid(Green)][..]),
     ];
     let state = first_moved(at(0, 0), at(1, 0), at(1, -1), &others);
-    assert_eq!(state.legal_actions(), spaces_and_done(&[at(-1, 0)]));
+    assert_eq!(state.offers(), spaces_and_done(&[at(-1, 0)]));
     assert_rejected_and_unchanged(&state, Action::Space(at(1, -1)));
 }
 
@@ -573,7 +573,7 @@ fn a_token_moved_onto_the_navy_cannot_be_moved_again() {
         (at(-1, 0), &[solid(Red)][..]),
     ];
     let state = first_moved(at(0, 0), at(1, 0), at(0, 0), &others);
-    assert_eq!(state.legal_actions(), spaces_and_done(&[at(-1, 0)]));
+    assert_eq!(state.offers(), spaces_and_done(&[at(-1, 0)]));
 }
 
 #[test]
@@ -587,7 +587,7 @@ fn a_token_covered_by_the_first_token_is_no_longer_a_top_token() {
     ];
     let state = first_moved(at(0, 0), at(1, 0), at(1, -1), &others);
     assert_eq!(state.stack(at(1, -1)).len(), 2);
-    assert_eq!(state.legal_actions(), spaces_and_done(&[at(-1, 0)]));
+    assert_eq!(state.offers(), spaces_and_done(&[at(-1, 0)]));
 }
 
 #[test]
@@ -605,7 +605,7 @@ fn any_other_adjacent_top_token_may_be_second_and_far_ones_may_not() {
     ];
     let state = first_moved(at(0, 0), at(1, 0), at(1, 1), &others);
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         spaces_and_done(&[at(-1, 0), at(0, 1), at(0, -1), at(-1, 1)])
     );
 }
@@ -620,18 +620,18 @@ fn the_second_source_is_measured_from_the_navy_even_when_a_token_covers_it() {
         (at(2, 0), &[solid(Purple)][..]),
     ];
     let mut state = first_moved(at(0, 0), at(1, 0), at(0, 0), &others);
-    assert_eq!(state.legal_actions(), spaces_and_done(&[at(-1, 0)]));
+    assert_eq!(state.offers(), spaces_and_done(&[at(-1, 0)]));
 
     // Its destinations are the spaces touching (-1,0) with room, and that includes (0,0).
     apply_all(&mut state, &[Action::Space(at(-1, 0))]);
-    assert!(state.legal_actions().contains(&Action::Space(at(0, 0))));
+    assert!(state.offers().contains(&Action::Space(at(0, 0))));
 }
 
 #[test]
 fn when_no_token_can_be_the_second_only_done_is_legal() {
     // The only adjacent token moves away from the Navy, so nothing is left to move.
     let state = first_moved(at(0, 0), at(1, 0), at(2, 0), &[(at(1, 0), &[solid(Green)])]);
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
     assert_rejected_and_unchanged(&state, Action::Space(at(2, 0)));
     assert_rejected_and_unchanged(&state, Action::Space(at(0, 1)));
 }
@@ -645,7 +645,7 @@ fn when_the_only_candidate_is_the_token_that_moved_only_done_is_legal() {
         at(1, -1),
         &[(at(1, 0), &[solid(Green)])],
     );
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
 }
 
 #[test]
@@ -668,7 +668,7 @@ fn a_second_candidate_that_is_boxed_in_is_not_a_source() {
     // The Purple on (1,-1) can move (to (1,0), (0,0) or (2,-1)), so it is a source. The Red on
     // (1,-2) cannot, so it is not.
     assert_eq!(state.phase(), Phase::NavySecondSource);
-    assert_eq!(state.legal_actions(), spaces_and_done(&[at(1, -1)]));
+    assert_eq!(state.offers(), spaces_and_done(&[at(1, -1)]));
 }
 
 // ---- The second destination ---------------------------------------------------------------
@@ -687,7 +687,7 @@ fn the_second_destinations_are_the_spaces_touching_the_second_source_that_have_r
     assert_eq!(state.phase(), Phase::NavySecondDestination);
     assert_eq!(state.source(), Some(at(-1, 0)));
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         spaces(&[at(0, 0), at(-1, 1), at(-1, -1), at(0, -1), at(-2, 1)])
     );
     assert_rejected_and_unchanged(&state, Action::Space(at(-2, 0)));
@@ -746,7 +746,7 @@ fn the_second_token_cannot_land_on_a_full_navy_stack() {
     let mut state = first_moved(at(0, 0), at(1, 0), at(0, 0), &others);
     assert_eq!(state.stack(at(0, 0)).len(), 3);
     apply_all(&mut state, &[Action::Space(at(-1, 0))]);
-    assert!(!state.legal_actions().contains(&Action::Space(at(0, 0))));
+    assert!(!state.offers().contains(&Action::Space(at(0, 0))));
 }
 
 // ---- Scoring after the move (§4.2) --------------------------------------------------------
@@ -771,7 +771,7 @@ fn card_1_start() -> GameState {
 fn a_card_whose_pattern_only_exists_after_the_move_can_be_scored() {
     let mut skipped = card_1_start();
     apply_all(&mut skipped, &[Action::Done]);
-    assert_eq!(skipped.legal_actions(), [Action::Done], "no pattern yet");
+    assert_eq!(skipped.offers(), [Action::Done], "no pattern yet");
 
     // The Green moves from (1,1) to (1,0): the line (-1,0) (0,0) (1,0) is Red, Red, Green. The
     // Navy has several adjacent tokens, so the Green is chosen by its space.
@@ -786,10 +786,7 @@ fn a_card_whose_pattern_only_exists_after_the_move_can_be_scored() {
         ],
     );
     assert_eq!(state.phase(), Phase::Score);
-    assert_eq!(
-        state.legal_actions(),
-        [Action::Done, Action::ScoreCard(card(1))]
-    );
+    assert_eq!(state.offers(), [Action::Done, Action::ScoreCard(card(1))]);
     apply_all(&mut state, &[Action::ScoreCard(card(1))]);
     assert_eq!(state.scored(Player::One), [card(1)]);
 }

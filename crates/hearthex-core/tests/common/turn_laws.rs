@@ -1,6 +1,6 @@
 //! Checkers for the laws that concern turns, scoring and the end of the game (`LAWS.md`):
-//! L5, L6, L7, L9, L10, L11, L12, L13, L14 and L15. The conservation laws L1 to L4 are in
-//! `laws.rs`.
+//! L5, L6, L7, L8, L9, L10, L11, L12, L13, L14 and L15. The conservation laws L1 to L4 are in
+//! `laws.rs`, and L3 and L4 are checked again here through the coin with a model of the deck.
 //!
 //! [`check_state`] judges one state. [`GameChecker::check_step`] judges one action by comparing
 //! the state before and after, and keeps what it needs to remember between steps. A test calls
@@ -8,15 +8,17 @@
 //!
 //! These read a `GameState` through its public accessors only. Law L14 uses the naive matcher
 //! and never `find_match`. What each ability phase should offer is worked out here from the board
-//! alone, with the naive geometry, and never by asking the engine.
+//! alone, with the naive geometry, and never by asking the engine. The same goes for the coin:
+//! [`CardModel`] keeps the deck order, both hands and the coins, applies the rules of `RULES.md`
+//! §4.3 and §4.4 to every action, and the engine must agree with it after every action.
 //!
 //! Declared with `#[path = "common/turn_laws.rs"] mod turn_laws;`, next to
 //! `#[path = "common/naive_matcher.rs"] mod naive_matcher;`.
 
 use crate::naive_matcher::{naive_match, naive_touch};
 use hearthex_core::{
-    components, goal_card, Action, Color, GameState, Phase, Player, SpaceId, TokenId, TokenKind,
-    TopTokens, SPACE_COUNT,
+    components, goal_card, Action, CardId, Color, GameState, Phase, Player, SpaceId, TokenId,
+    TokenKind, TopTokens, SPACE_COUNT,
 };
 
 /// Law L12 allows this many turns: the bag holds 30 tokens and every turn pulls at least one.
@@ -88,6 +90,96 @@ pub struct GameReport {
     /// Green fires that did nothing: the fired token had nothing to act on, so the turn went on
     /// to scoring (R-30).
     pub green_fires_with_nothing: usize,
+    /// `SpendCoin` actions taken, by both players.
+    pub coins_spent: usize,
+    /// The phases in which a coin was spent, each once.
+    pub coin_phases: Vec<Phase>,
+    /// Coins spent in the opponent's `LastChance`.
+    pub coins_in_last_chance: usize,
+    /// Coins spent while the hand held fewer than 2 cards.
+    pub coins_with_small_hand: usize,
+    /// Coins whose draw took the last card from the deck, which triggers the end (R-23).
+    pub coins_emptying_deck: usize,
+}
+
+/// The test's own picture of the goal cards and the coins. It is built from the first state of a
+/// game and then changed by the rules of `RULES.md` §4.3 and §4.4 only, never by reading the
+/// engine, and the engine is compared with it after every action.
+#[derive(Debug, Clone)]
+struct CardModel {
+    /// Top card first.
+    deck: Vec<CardId>,
+    hands: [Vec<CardId>; 2],
+    coins: [usize; 2],
+}
+
+impl CardModel {
+    fn of(state: &GameState) -> CardModel {
+        CardModel {
+            deck: state.deck().to_vec(),
+            hands: Player::ALL.map(|p| state.hand(p).to_vec()),
+            coins: Player::ALL.map(|p| state.coins(p)),
+        }
+    }
+
+    /// The mover draws `most` cards from the top of the deck, or as many as it has.
+    fn draw(&mut self, mover: Player, most: usize) {
+        let count = most.min(self.deck.len());
+        let drawn: Vec<CardId> = self.deck.drain(..count).collect();
+        self.hands[mover.index()].extend(drawn);
+    }
+
+    /// What `action` does to the cards and coins. `phase` is the phase it was taken in.
+    fn apply(&mut self, mover: Player, phase: Phase, action: Action) {
+        let hand = &mut self.hands[mover.index()];
+        match (phase, action) {
+            (Phase::Score | Phase::LastChance, Action::ScoreCard(card)) => {
+                let at = hand.iter().position(|&c| c == card).expect("a held card");
+                hand.remove(at);
+            }
+            // REFRESH: draw up to the hand size from whatever the deck holds.
+            (Phase::Score, Action::Done) => {
+                let missing = components().hand_size.saturating_sub(hand.len());
+                self.draw(mover, missing);
+            }
+            // The coin: lose it, draw 2.
+            (_, Action::SpendCoin) => {
+                self.coins[mover.index()] -= 1;
+                self.draw(mover, 2);
+            }
+            // A bottomed card goes to the very bottom of the deck at that moment.
+            (Phase::Bottom, Action::BottomCard(card)) => {
+                let at = hand.iter().position(|&c| c == card).expect("a held card");
+                hand.remove(at);
+                self.deck.push(card);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether the action is one the coin brings: spending it, or bottoming after it.
+fn is_coin_action(action: Action) -> bool {
+    matches!(action, Action::SpendCoin | Action::BottomCard(_))
+}
+
+/// The legal actions with `SpendCoin` left out. What each ability phase offers is worked out
+/// without the coin, which is checked on its own by [`GameChecker`].
+fn legal_without_coin(state: &GameState) -> Vec<Action> {
+    state
+        .legal_actions()
+        .into_iter()
+        .filter(|&action| action != Action::SpendCoin)
+        .collect()
+}
+
+/// The points on a player's scored cards, coins left out.
+fn card_points(state: &GameState, player: Player) -> usize {
+    state
+        .scored(player)
+        .iter()
+        .map(|&card| usize::from(goal_card(card).points))
+        .sum()
 }
 
 /// The tokens on every space, bottom to top, read through the public accessors.
@@ -235,7 +327,7 @@ fn has_target(state: &GameState, token: TokenId, color: Color) -> bool {
 /// each ability's rule. `NavySecondSource` needs the token the first move took, which only
 /// [`GameChecker`] knows, so it is checked there.
 fn check_ability_offers(state: &GameState) {
-    let legal = state.legal_actions();
+    let legal = legal_without_coin(state);
     let offered_spaces: Vec<usize> = legal
         .iter()
         .filter_map(|a| match a {
@@ -459,16 +551,21 @@ pub fn check_l13_score_is_the_sum(state: &GameState) {
 fn check_tokens_in_hand_and_extras(state: &GameState) {
     let in_hand = state.held().len();
     let expected_in_hand = match state.phase() {
-        Phase::Place => 1,
-        Phase::SkyPick => 3,
-        _ => 0,
+        Phase::Place => Some(1),
+        Phase::SkyPick => Some(3),
+        // While cards are bottomed, the tokens in hand are whatever the interrupted phase held.
+        // They cannot change in `Bottom`, which [`GameChecker`] checks step by step.
+        Phase::Bottom => None,
+        _ => Some(0),
     };
-    assert_eq!(
-        in_hand,
-        expected_in_hand,
-        "L1: {in_hand} tokens are in hand in phase {:?}",
-        state.phase()
-    );
+    if let Some(expected) = expected_in_hand {
+        assert_eq!(
+            in_hand,
+            expected,
+            "L1: {in_hand} tokens are in hand in phase {:?}",
+            state.phase()
+        );
+    }
     let extras = state.extras().len();
     assert!(
         extras == EXTRAS_AT_SETUP || extras == 0,
@@ -532,13 +629,200 @@ pub struct GameChecker {
     longest_green_chain: usize,
     hybrid_choices: usize,
     green_fires_with_nothing: usize,
+    /// The deck, hands and coins as the rules say they should be. Set from the first state.
+    model: Option<CardModel>,
+    /// The mover has spent a coin in the turn in progress (L8). The last chance is a turn.
+    coin_spent_this_turn: bool,
+    /// The phase the coin in progress interrupted, while cards are still to be bottomed.
+    interrupted_phase: Option<Phase>,
+    /// The deck has been empty at some point: a REFRESH or a coin drew the last card (R-23).
+    deck_emptied: bool,
+    /// A turn has begun and has not yet passed. A turn begins with its first action, which is the
+    /// pull or a coin spent before it.
+    turn_begun: bool,
+    coins_spent: usize,
+    coin_phases: Vec<Phase>,
+    coins_in_last_chance: usize,
+    coins_with_small_hand: usize,
+    coins_emptying_deck: usize,
 }
 
 impl GameChecker {
+    /// Check what `state` offers for the coin, from the checker's own count of the coins, the
+    /// deck and the hands: `SpendCoin` is offered in every phase but `Bottom` and `GameOver` when
+    /// the mover has a coin, has not spent one this turn (L8) and the deck is not empty (R-28),
+    /// and `Bottom` offers exactly `BottomCard` for each card in hand, in numbering order. Call it
+    /// on the first state of a game too, as `check_step` judges every state after it.
+    pub fn check_coin_offers(&mut self, state: &GameState) {
+        let model = self.model.get_or_insert_with(|| CardModel::of(state));
+        let mover = state.to_move();
+        let legal = state.legal_actions();
+
+        let can_spend = !matches!(state.phase(), Phase::Bottom | Phase::GameOver)
+            && model.coins[mover.index()] > 0
+            && !self.coin_spent_this_turn
+            && !model.deck.is_empty();
+        assert_eq!(
+            legal.contains(&Action::SpendCoin),
+            can_spend,
+            "SpendCoin is {}offered in phase {:?} with {} coins, {} coin spent this turn and \
+             {} cards in the deck",
+            if can_spend { "not " } else { "" },
+            state.phase(),
+            model.coins[mover.index()],
+            if self.coin_spent_this_turn { "a" } else { "no" },
+            model.deck.len()
+        );
+
+        let bottoms: Vec<Action> = legal
+            .iter()
+            .copied()
+            .filter(|action| matches!(action, Action::BottomCard(_)))
+            .collect();
+        if state.phase() == Phase::Bottom {
+            let mut hand = model.hands[mover.index()].clone();
+            hand.sort_by_key(|card| card.number());
+            let expected: Vec<Action> = hand.into_iter().map(Action::BottomCard).collect();
+            assert_eq!(
+                legal, expected,
+                "Bottom must offer BottomCard for each card in hand, and nothing else"
+            );
+        } else {
+            assert!(
+                bottoms.is_empty(),
+                "BottomCard is offered outside Bottom, in phase {:?}",
+                state.phase()
+            );
+        }
+    }
+
+    /// The coin and the goal cards: the model applies the action, the engine must agree with it
+    /// on the deck order, both hands and the coins (L3, L4), L8 holds, and a coin or a bottomed
+    /// card changes nothing else. `before` is the state before `action`.
+    fn check_cards_and_coins(&mut self, before: &GameState, action: Action, after: &GameState) {
+        let mover = before.to_move();
+        let model = self.model.get_or_insert_with(|| CardModel::of(before));
+        let hand_before = model.hands[mover.index()].len();
+        model.apply(mover, before.phase(), action);
+        let model = model.clone();
+
+        assert_eq!(
+            after.deck(),
+            model.deck,
+            "the deck is not what the rules give"
+        );
+        for player in Player::ALL {
+            assert_eq!(
+                after.hand(player),
+                model.hands[player.index()],
+                "the hand of {player:?} is not what the rules give after {action:?}"
+            );
+            assert_eq!(
+                after.coins(player),
+                model.coins[player.index()],
+                "the coins of {player:?} are not what the rules give after {action:?}"
+            );
+        }
+        // L3 and L4 through `Bottom`: the model itself conserves the cards and the coins, which
+        // the counts below confirm against the engine.
+        let cards_in_play = after.deck().len()
+            + Player::ALL
+                .iter()
+                .map(|&p| after.hand(p).len() + after.scored(p).len())
+                .sum::<usize>();
+        assert_eq!(cards_in_play, 42, "L3: {cards_in_play} cards are in play");
+        let coins_in_play: usize = Player::ALL
+            .iter()
+            .map(|&p| after.coins(p) + after.coins_spent(p))
+            .sum();
+        assert_eq!(coins_in_play, 6, "L4: {coins_in_play} coins exist");
+        if model.deck.is_empty() {
+            self.deck_emptied = true;
+        }
+
+        match action {
+            Action::SpendCoin => {
+                // L8: at most one coin per turn.
+                assert!(
+                    !self.coin_spent_this_turn,
+                    "L8: {mover:?} spent a second coin in one turn"
+                );
+                self.coin_spent_this_turn = true;
+                self.coins_spent += 1;
+                if !self.coin_phases.contains(&before.phase()) {
+                    self.coin_phases.push(before.phase());
+                }
+                if before.phase() == Phase::LastChance {
+                    self.coins_in_last_chance += 1;
+                }
+                if hand_before < components().hand_size {
+                    self.coins_with_small_hand += 1;
+                }
+                if after.deck().is_empty() {
+                    self.coins_emptying_deck += 1;
+                }
+                // The coin is lost and counted as spent.
+                assert_eq!(after.coins(mover) + 1, before.coins(mover));
+                assert_eq!(after.coins_spent(mover), before.coins_spent(mover) + 1);
+                // The hand is above the hand size exactly when cards are to be bottomed.
+                if model.hands[mover.index()].len() > components().hand_size {
+                    assert_eq!(after.phase(), Phase::Bottom, "cards are to be bottomed");
+                    self.interrupted_phase = Some(before.phase());
+                } else {
+                    assert_eq!(
+                        after.phase(),
+                        before.phase(),
+                        "the coin did not return to the phase it interrupted"
+                    );
+                }
+            }
+            Action::BottomCard(_) => {
+                if model.hands[mover.index()].len() > components().hand_size {
+                    assert_eq!(
+                        after.phase(),
+                        Phase::Bottom,
+                        "more cards are to be bottomed"
+                    );
+                } else {
+                    let interrupted = self.interrupted_phase.take().expect("a coin came first");
+                    assert_eq!(
+                        after.phase(),
+                        interrupted,
+                        "after the last card was bottomed the game did not return to {interrupted:?}"
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        if is_coin_action(action) {
+            // Nothing else moves: not a token, not the mid-ability state, not the turn.
+            assert_eq!(after.to_move(), before.to_move());
+            assert_eq!(after.held(), before.held(), "a coin moved a held token");
+            assert_eq!(after.bag(), before.bag(), "a coin touched the bag");
+            assert_eq!(after.extras(), before.extras(), "a coin touched the extras");
+            assert_eq!(
+                after.firing(),
+                before.firing(),
+                "a coin changed the firing token"
+            );
+            assert_eq!(after.source(), before.source(), "a coin changed the source");
+            assert_eq!(
+                after.fired_this_turn(),
+                before.fired_this_turn(),
+                "a coin changed the fired tokens"
+            );
+            for player in Player::ALL {
+                assert_eq!(after.scored(player), before.scored(player));
+            }
+        }
+    }
+
     /// Check `action`, which took the game from `before` to `after`.
     pub fn check_step(&mut self, before: &GameState, action: Action, after: &GameState) {
         self.actions += 1;
         let mover = before.to_move();
+        self.check_cards_and_coins(before, action, after);
         self.check_l6_board_changes(before, action, after);
         self.check_abilities(before, action, after);
         let pull = pull_kind(before, action);
@@ -548,25 +832,34 @@ impl GameChecker {
             self.check_navy_second_offers(after);
         }
 
-        // L12: every turn starts with a pull that takes a token, and the game is short.
+        // L12: every turn starts with a pull that takes a token, possibly after a coin, and the
+        // game is short.
         if before.phase() == Phase::TurnStart {
-            self.turns += 1;
-            self.pulls_this_turn = 0;
-            self.yellow_pulls_this_turn = 0;
-            assert_eq!(action, Action::Pull, "L12: a turn must begin with a pull");
             assert!(
-                after.bag().len() < before.bag().len(),
-                "L12: the pull took no token from the bag"
+                matches!(action, Action::Pull | Action::SpendCoin),
+                "L12: a turn must begin with a pull, or with a coin before it"
             );
-            assert!(
-                !before.end_triggered(),
-                "L12: a turn began after the end was triggered"
-            );
-            assert!(
-                self.turns <= MOST_TURNS,
-                "L12: turn {} is past the {MOST_TURNS} the game allows",
-                self.turns
-            );
+            if !self.turn_begun {
+                self.turn_begun = true;
+                self.turns += 1;
+                self.pulls_this_turn = 0;
+                self.yellow_pulls_this_turn = 0;
+                assert!(
+                    !before.end_triggered(),
+                    "L12: a turn began after the end was triggered"
+                );
+                assert!(
+                    self.turns <= MOST_TURNS,
+                    "L12: turn {} is past the {MOST_TURNS} the game allows",
+                    self.turns
+                );
+            }
+            if action == Action::Pull {
+                assert!(
+                    after.bag().len() < before.bag().len(),
+                    "L12: the pull took no token from the bag"
+                );
+            }
         }
         if let Some(kind) = pull {
             self.pulls_this_turn += kind.tokens();
@@ -596,6 +889,10 @@ impl GameChecker {
             self.navy_first_moved = None;
             self.navy_uncovered = None;
             self.green_links = 0;
+            // L8: the turn passes, and the next player (or the same player's last chance) may
+            // spend a coin again.
+            self.coin_spent_this_turn = false;
+            self.turn_begun = false;
 
             // L10: right after REFRESH the player holds a full hand, or the deck is empty.
             let hand = after.hand(mover).len();
@@ -623,11 +920,12 @@ impl GameChecker {
             assert!(self.trigger.is_none());
             self.trigger_turn = Some(self.turns);
             // The checker's own count says whether the bag did it: the bag was emptied, or a Sky
-            // brought the extras into a bag of fewer than 3, which leaves the bag not empty.
-            self.trigger = Some(match (self.bag_emptied, after.deck().is_empty()) {
+            // brought the extras into a bag of fewer than 3, which leaves the bag not empty. Or
+            // the deck did it: a REFRESH or a coin drew the last card.
+            self.trigger = Some(match (self.bag_emptied, self.deck_emptied) {
                 (true, false) => Trigger::Bag,
                 (false, true) => Trigger::Deck,
-                other => panic!("the end triggered but (bag trigger, deck empty) is {other:?}"),
+                other => panic!("the end triggered but (bag trigger, deck trigger) is {other:?}"),
             });
         }
 
@@ -671,14 +969,39 @@ impl GameChecker {
             "L9: the fired list does not match the Fire actions of this turn"
         );
 
-        // L15: no score ever decreases.
+        // L15 ("score never decreases"), read for the coin. The points on a player's scored cards
+        // never decrease, and no card ever leaves a scored pile. `scores()` itself drops by one
+        // coin when a coin is spent, which the rules allow, so it is not what is held constant.
+        // NOTE: this reading of L15 is waiting for Kushal's confirmation. LAWS.md is unchanged.
         for player in Player::ALL {
             assert!(
-                after.scores()[player.index()] >= before.scores()[player.index()],
-                "L15: the score of {player:?} went from {} to {}",
-                before.scores()[player.index()],
-                after.scores()[player.index()]
+                card_points(after, player) >= card_points(before, player),
+                "L15: the points on the scored cards of {player:?} went from {} to {}",
+                card_points(before, player),
+                card_points(after, player)
             );
+            assert!(
+                after.scored(player).starts_with(before.scored(player)),
+                "L15: a card left the scored pile of {player:?}"
+            );
+            // With that reading, a score changes in exactly two ways: up, by a scored card, or
+            // down by one coin value, by a spent coin.
+            let (was, now) = (
+                before.scores()[player.index()],
+                after.scores()[player.index()],
+            );
+            if action == Action::SpendCoin && player == mover {
+                assert_eq!(
+                    now + components().coin_value,
+                    was,
+                    "a coin lowers the score by one coin"
+                );
+            } else {
+                assert!(
+                    now >= was,
+                    "L15: the score of {player:?} went from {was} to {now}"
+                );
+            }
         }
     }
 
@@ -965,7 +1288,9 @@ impl GameChecker {
             );
             assert_eq!(after.extras(), before.extras(), "a pick touches the extras");
             assert_eq!(after.phase(), Phase::Place);
-        } else {
+        } else if !is_coin_action(action) {
+            // (A coin keeps the phase it interrupted, `Place` included, and moves no token. The
+            // coin steps are judged in `check_cards_and_coins`.)
             assert_ne!(
                 after.phase(),
                 Phase::Place,
@@ -987,7 +1312,7 @@ impl GameChecker {
         assert_eq!(
             after.end_triggered(),
             self.bag_emptied
-                || after.deck().is_empty()
+                || self.deck_emptied
                 || after.phase() == Phase::LastChance
                 || after.phase() == Phase::GameOver,
             "the end trigger does not match the pulls counted, the deck and the phase"
@@ -1003,7 +1328,8 @@ impl GameChecker {
     /// placing that follows the pick goes straight to scoring without fire on offer or any token
     /// marked fired (R-16). The fired list itself is checked against `self.fired` for every step.
     fn check_sky_steps(&mut self, before: &GameState, action: Action, after: &GameState) {
-        if after.phase() == Phase::SkyPick {
+        // (A coin in `SkyPick` returns to it, which is not a new pick.)
+        if after.phase() == Phase::SkyPick && !is_coin_action(action) {
             let mut kinds: Vec<TokenKind> = after.held().iter().map(|t| t.kind()).collect();
             kinds.sort_by_key(|kind| kind.index());
             kinds.dedup();
@@ -1044,7 +1370,7 @@ impl GameChecker {
             .collect();
         expected.push(Action::Done);
         assert_eq!(
-            state.legal_actions(),
+            legal_without_coin(state),
             expected,
             "the second Navy sources are wrong"
         );
@@ -1094,6 +1420,11 @@ impl GameChecker {
             longest_green_chain: self.longest_green_chain,
             hybrid_choices: self.hybrid_choices,
             green_fires_with_nothing: self.green_fires_with_nothing,
+            coins_spent: self.coins_spent,
+            coin_phases: self.coin_phases,
+            coins_in_last_chance: self.coins_in_last_chance,
+            coins_with_small_hand: self.coins_with_small_hand,
+            coins_emptying_deck: self.coins_emptying_deck,
         }
     }
 }

@@ -4,8 +4,11 @@
 //! The board used for scoring in these tests is a line along the `r = 0` row. Red at (-1,0) and
 //! (0,0) with Green at (1,0) is card 1 (red, red, green).
 
+#[path = "common/offers.rs"]
+mod offers;
 #[path = "common/sketch.rs"]
 mod sketch;
+use offers::Offers;
 
 use hearthex_core::{
     components, goal_card, Action, CardId, Color, GameState, IllegalAction, Outcome, Phase, Player,
@@ -72,7 +75,7 @@ fn a_card_whose_pattern_is_not_on_the_board_cannot_be_scored() {
         .hand(One, &[card(1)])
         .build()
         .unwrap();
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
     assert_rejected_and_unchanged(&state, Action::ScoreCard(card(1)));
 }
 
@@ -84,7 +87,7 @@ fn a_covered_token_does_not_count() {
         .hand(One, &[card(1)])
         .build()
         .unwrap();
-    assert_eq!(covered.legal_actions(), [Action::Done]);
+    assert_eq!(covered.offers(), [Action::Done]);
 
     // With the Green on top, the Navy beneath does not matter.
     let uncovered = red_red_green(score_phase())
@@ -92,9 +95,7 @@ fn a_covered_token_does_not_count() {
         .hand(One, &[card(1)])
         .build()
         .unwrap();
-    assert!(uncovered
-        .legal_actions()
-        .contains(&Action::ScoreCard(card(1))));
+    assert!(uncovered.offers().contains(&Action::ScoreCard(card(1))));
 }
 
 #[test]
@@ -103,7 +104,7 @@ fn a_card_in_the_opponents_hand_cannot_be_scored() {
         .hand(Two, &[card(1)])
         .build()
         .unwrap();
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
     assert_rejected_and_unchanged(&state, Action::ScoreCard(card(1)));
 }
 
@@ -111,7 +112,7 @@ fn a_card_in_the_opponents_hand_cannot_be_scored() {
 fn a_card_that_is_in_no_hand_cannot_be_scored() {
     // Card 1 is in the deck.
     let state = red_red_green(score_phase()).build().unwrap();
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
 }
 
 #[test]
@@ -120,8 +121,8 @@ fn scoring_is_optional() {
         .hand(One, &[card(1), card(2)])
         .build()
         .unwrap();
-    assert!(state.legal_actions().contains(&Action::ScoreCard(card(1))));
-    assert!(state.legal_actions().contains(&Action::Done));
+    assert!(state.offers().contains(&Action::ScoreCard(card(1))));
+    assert!(state.offers().contains(&Action::Done));
 
     apply_all(&mut state, &[Action::Done]);
     assert_eq!(state.hand(One), [card(1), card(2)]);
@@ -181,17 +182,14 @@ fn a_pattern_the_opponent_made_can_be_scored_after_a_whole_turn() {
         .unwrap();
 
     // Not before the turn is played: no scoring at the start or while placing.
-    assert_eq!(state.legal_actions(), [Action::Pull]);
+    assert_eq!(state.offers(), [Action::Pull]);
     apply_all(&mut state, &[Action::Pull]);
     assert_eq!(state.phase(), Phase::Place);
-    assert!(state
-        .legal_actions()
-        .iter()
-        .all(|a| matches!(a, Action::Space(_))));
+    assert!(state.offers().iter().all(|a| matches!(a, Action::Space(_))));
     apply_all(&mut state, &[Action::Space(at(2, -2)), Action::Done]);
     assert_eq!(state.phase(), Phase::Score);
 
-    assert!(state.legal_actions().contains(&Action::ScoreCard(card(1))));
+    assert!(state.offers().contains(&Action::ScoreCard(card(1))));
     apply_all(&mut state, &[Action::ScoreCard(card(1))]);
     assert_eq!(state.scored(Two), [card(1)]);
 }
@@ -201,15 +199,15 @@ fn a_pattern_the_opponent_made_can_be_scored_after_a_whole_turn() {
 #[test]
 fn a_turn_offers_pull_then_places_then_done_then_scoring() {
     let mut state = Position::new().seed(7).build().unwrap();
-    assert_eq!(state.legal_actions(), [Action::Pull]);
+    assert_eq!(state.offers(), [Action::Pull]);
     apply_all(&mut state, &[Action::Pull]);
     assert_eq!(state.held().len(), 1);
-    assert_eq!(state.legal_actions().len(), SPACE_COUNT);
+    assert_eq!(state.offers().len(), SPACE_COUNT);
 
     apply_all(&mut state, &[space(0)]);
     assert!(state.held().is_empty());
     assert_eq!(state.stack(SpaceId::new(0).unwrap()).len(), 1);
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
 
     apply_all(&mut state, &[Action::Done]);
     assert_eq!(state.phase(), Phase::Score);
@@ -231,7 +229,7 @@ fn a_full_stack_is_not_a_legal_place_and_the_other_18_spaces_are() {
         .map(space)
         .collect();
     assert_eq!(expected.len(), 18);
-    assert_eq!(state.legal_actions(), expected);
+    assert_eq!(state.offers(), expected);
     assert_rejected_and_unchanged(&state, Action::Space(full));
 
     // A stack of 2 takes a third token.
@@ -333,12 +331,12 @@ fn the_turn_that_pulls_the_last_token_is_followed_by_a_last_chance_then_game_ove
     assert_eq!(state.outcome(), None);
 
     // The last chance has no pull and no REFRESH: scoring or Done, nothing else.
-    assert!(!state.legal_actions().contains(&Action::Pull));
+    assert!(!state.offers().contains(&Action::Pull));
     let deck_before = state.deck().to_vec();
     apply_all(&mut state, &[Action::Done]);
     assert_eq!(state.phase(), Phase::GameOver);
     assert!(state.is_terminal());
-    assert!(state.legal_actions().is_empty());
+    assert!(state.offers().is_empty());
     assert!(state.legal_mask().iter().all(|&legal| !legal));
     assert_eq!(
         state.hand(Two),
@@ -395,10 +393,7 @@ fn the_last_chance_can_score_what_matches_but_cannot_refresh() {
         .build()
         .unwrap();
     assert!(state.end_triggered());
-    assert_eq!(
-        state.legal_actions(),
-        [Action::Done, Action::ScoreCard(card(1))]
-    );
+    assert_eq!(state.offers(), [Action::Done, Action::ScoreCard(card(1))]);
     // Card 2 (yellow, yellow, navy) is not on the board.
     assert_rejected_and_unchanged(&state, Action::ScoreCard(card(2)));
 
@@ -486,7 +481,12 @@ fn a_tie_in_score_and_in_scored_cards_is_a_shared_win() {
 
 #[test]
 fn illegal_actions_are_rejected_and_change_nothing() {
-    let state = score_phase().hand(One, &[card(1)]).build().unwrap();
+    // Player One has no coin, so `SpendCoin` is illegal too. (With a coin it is legal in SCORE.)
+    let state = score_phase()
+        .hand(One, &[card(1)])
+        .coins(One, 0)
+        .build()
+        .unwrap();
     for action in [
         Action::Pull,
         space(3),

@@ -5,8 +5,11 @@
 //! of `(q, r)` are `(q+1, r)`, `(q-1, r)`, `(q, r+1)`, `(q, r-1)`, `(q+1, r-1)`, `(q-1, r+1)`, and
 //! no test here asks the engine's `neighbours` for them.
 
+#[path = "common/offers.rs"]
+mod offers;
 #[path = "common/sketch.rs"]
 mod sketch;
+use offers::Offers;
 
 use hearthex_core::{
     Action, Color, GameState, IllegalAction, Phase, Player, Position, SpaceId, TokenId, TokenKind,
@@ -83,7 +86,7 @@ fn assert_rejected_and_unchanged(state: &GameState, action: Action) {
 
 fn fire_actions(state: &GameState) -> Vec<Action> {
     state
-        .legal_actions()
+        .offers()
         .into_iter()
         .filter(|a| matches!(a, Action::Fire(_)))
         .collect()
@@ -95,7 +98,7 @@ fn fire_actions(state: &GameState) -> Vec<Action> {
 fn a_solid_red_with_an_adjacent_token_offers_fire_red_or_done() {
     // (1,0) touches (0,0).
     let state = after_placing(solid(Red), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Red)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Red)]);
 }
 
 #[test]
@@ -155,7 +158,7 @@ fn a_red_with_no_adjacent_token_offers_no_fire() {
         (at(0, 2), &[solid(Navy)][..]),
     ];
     let state = after_placing(solid(Red), at(0, 0), &far);
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
     assert_rejected_and_unchanged(&state, Action::Fire(Red));
 }
 
@@ -167,7 +170,7 @@ fn a_covered_token_beside_the_red_is_still_an_adjacent_top_token() {
         at(0, 0),
         &[(at(1, 0), &[solid(Navy), solid(Green)])],
     );
-    assert!(state.legal_actions().contains(&Action::Fire(Red)));
+    assert!(state.offers().contains(&Action::Fire(Red)));
 }
 
 #[test]
@@ -223,11 +226,11 @@ fn done_after_placing_skips_firing() {
 #[test]
 fn done_is_not_legal_in_the_source_or_destination_phase() {
     let source = red_fired(at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert!(!source.legal_actions().contains(&Action::Done));
+    assert!(!source.offers().contains(&Action::Done));
     assert_rejected_and_unchanged(&source, Action::Done);
 
     let destination = source_chosen(at(0, 0), at(1, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert!(!destination.legal_actions().contains(&Action::Done));
+    assert!(!destination.offers().contains(&Action::Done));
     assert_rejected_and_unchanged(&destination, Action::Done);
 }
 
@@ -239,10 +242,7 @@ fn only_a_space_is_legal_in_the_source_and_destination_phases() {
         source_chosen(at(0, 0), at(1, 0), &others),
     ] {
         assert!(
-            state
-                .legal_actions()
-                .iter()
-                .all(|a| matches!(a, Action::Space(_))),
+            state.offers().iter().all(|a| matches!(a, Action::Space(_))),
             "{:?}",
             state.phase()
         );
@@ -271,7 +271,7 @@ fn the_sources_are_exactly_the_occupied_spaces_touching_the_red() {
     ];
     let state = red_fired(at(1, 0), &others);
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         spaces(&[at(2, 0), at(1, -1), at(0, 1), at(0, 0)])
     );
 }
@@ -279,7 +279,7 @@ fn the_sources_are_exactly_the_occupied_spaces_touching_the_red() {
 #[test]
 fn the_red_itself_is_never_a_source() {
     let state = red_fired(at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(state.legal_actions(), spaces(&[at(1, 0)]));
+    assert_eq!(state.offers(), spaces(&[at(1, 0)]));
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn a_centre_red_has_six_possible_sources() {
     ];
     let state = red_fired(at(0, 0), &ring);
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         spaces(&[
             at(1, 0),
             at(1, -1),
@@ -319,10 +319,7 @@ fn a_corner_red_has_only_three_places_to_look() {
         (at(2, 0), &[solid(Navy)][..]),
     ];
     let state = red_fired(at(2, -2), &others);
-    assert_eq!(
-        state.legal_actions(),
-        spaces(&[at(1, -2), at(1, -1), at(2, -1)])
-    );
+    assert_eq!(state.offers(), spaces(&[at(1, -2), at(1, -1), at(2, -1)]));
 }
 
 #[test]
@@ -365,7 +362,7 @@ fn the_destinations_are_every_space_but_the_source_and_full_stacks() {
         .map(Action::Space)
         .collect();
     assert_eq!(expected.len(), 17);
-    assert_eq!(state.legal_actions(), expected);
+    assert_eq!(state.offers(), expected);
     assert_rejected_and_unchanged(&state, Action::Space(at(1, 0)));
     assert_rejected_and_unchanged(&state, Action::Space(at(-1, 0)));
 }
@@ -373,7 +370,7 @@ fn the_destinations_are_every_space_but_the_source_and_full_stacks() {
 #[test]
 fn the_destination_may_be_the_red_itself() {
     let state = source_chosen(at(0, 0), at(1, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert!(state.legal_actions().contains(&Action::Space(at(0, 0))));
+    assert!(state.offers().contains(&Action::Space(at(0, 0))));
 }
 
 #[test]
@@ -385,15 +382,15 @@ fn a_red_in_a_full_stack_cannot_be_covered() {
     // The Red lands on top of two tokens, so (0,0) now holds 3.
     let state = source_chosen(at(0, 0), at(1, 0), &others);
     assert_eq!(state.stack(at(0, 0)).len(), 3);
-    assert!(!state.legal_actions().contains(&Action::Space(at(0, 0))));
-    assert_eq!(state.legal_actions().len(), 17);
+    assert!(!state.offers().contains(&Action::Space(at(0, 0))));
+    assert_eq!(state.offers().len(), 17);
 }
 
 #[test]
 fn a_destination_next_to_nothing_in_particular_is_allowed() {
     // Red moves a token anywhere on the board, not one step (R-18): (2,-2) is far from (1,0).
     let state = source_chosen(at(0, 0), at(1, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert!(state.legal_actions().contains(&Action::Space(at(-2, 2))));
+    assert!(state.offers().contains(&Action::Space(at(-2, 2))));
 }
 
 // ---- The move (L6) -----------------------------------------------------------------------
@@ -527,7 +524,7 @@ fn a_card_whose_pattern_only_exists_after_the_move_can_be_scored() {
     // (-1,0) (0,0) (1,0) = Red, Red, Green.
     let mut skipped = card_1_after_move();
     apply_all(&mut skipped, &[Action::Done]);
-    assert_eq!(skipped.legal_actions(), [Action::Done], "no pattern yet");
+    assert_eq!(skipped.offers(), [Action::Done], "no pattern yet");
 
     let mut state = card_1_after_move();
     apply_all(
@@ -539,10 +536,7 @@ fn a_card_whose_pattern_only_exists_after_the_move_can_be_scored() {
         ],
     );
     assert_eq!(state.phase(), Phase::Score);
-    assert_eq!(
-        state.legal_actions(),
-        [Action::Done, Action::ScoreCard(card(1))]
-    );
+    assert_eq!(state.offers(), [Action::Done, Action::ScoreCard(card(1))]);
     apply_all(&mut state, &[Action::ScoreCard(card(1))]);
     assert_eq!(state.scored(Player::One), [card(1)]);
 }
@@ -567,7 +561,7 @@ fn a_card_whose_pattern_the_move_destroyed_cannot_be_scored() {
     let mut skipped = start();
     apply_all(&mut skipped, &[Action::Done]);
     assert_eq!(
-        skipped.legal_actions(),
+        skipped.offers(),
         [Action::Done, Action::ScoreCard(card(1))],
         "the pattern is there before the move"
     );
@@ -581,7 +575,7 @@ fn a_card_whose_pattern_the_move_destroyed_cannot_be_scored() {
             Action::Space(at(2, 0)),
         ],
     );
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
     assert_rejected_and_unchanged(&state, Action::ScoreCard(card(1)));
 }
 

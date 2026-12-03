@@ -10,8 +10,11 @@
 //! ... until the pull comes out right (`find_seed`). A test that needs every pull to be the same
 //! puts only that kind in the bag, or in the extras when the bag is empty.
 
+#[path = "common/offers.rs"]
+mod offers;
 #[path = "common/sketch.rs"]
 mod sketch;
+use offers::Offers;
 
 use hearthex_core::{
     Action, Color, GameState, IllegalAction, Phase, Player, Position, SpaceId, TokenId, TokenKind,
@@ -63,7 +66,7 @@ fn assert_rejected_and_unchanged(state: &GameState, action: Action) {
 
 fn fire_actions(state: &GameState) -> Vec<Action> {
     state
-        .legal_actions()
+        .offers()
         .into_iter()
         .filter(|a| matches!(a, Action::Fire(_)))
         .collect()
@@ -180,21 +183,21 @@ fn parked_position(
 #[test]
 fn a_solid_yellow_offers_fire_yellow_with_or_without_neighbours() {
     let alone = after_placing(solid(Yellow), at(0, 0), &[]);
-    assert_eq!(alone.legal_actions(), [Action::Done, Action::Fire(Yellow)]);
+    assert_eq!(alone.offers(), [Action::Done, Action::Fire(Yellow)]);
 
     let beside = after_placing(solid(Yellow), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(beside.legal_actions(), [Action::Done, Action::Fire(Yellow)]);
+    assert_eq!(beside.offers(), [Action::Done, Action::Fire(Yellow)]);
 }
 
 #[test]
 fn the_yellow_red_hybrid_offers_fire_yellow_with_or_without_neighbours() {
     // Alone, only Yellow can do anything: a Red needs an adjacent token.
     let alone = after_placing(hybrid(YELLOW_RED), at(0, 0), &[]);
-    assert_eq!(alone.legal_actions(), [Action::Done, Action::Fire(Yellow)]);
+    assert_eq!(alone.offers(), [Action::Done, Action::Fire(Yellow)]);
 
     let beside = after_placing(hybrid(YELLOW_RED), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
     assert_eq!(
-        beside.legal_actions(),
+        beside.offers(),
         [Action::Done, Action::Fire(Yellow), Action::Fire(Red)]
     );
 }
@@ -229,7 +232,7 @@ fn a_token_without_yellow_never_offers_fire_yellow() {
     ];
     for kind in without_yellow {
         let state = after_placing(kind, at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-        assert!(!state.legal_actions().contains(&Action::Fire(Yellow)));
+        assert!(!state.offers().contains(&Action::Fire(Yellow)));
         assert_rejected_and_unchanged(&state, Action::Fire(Yellow));
     }
 }
@@ -263,7 +266,7 @@ fn a_pulled_token_placed_on_the_yellow_hides_it_from_fire() {
     );
     let state = after(&state, &[Action::Fire(Yellow), Action::Space(at(0, 0))]);
     assert_eq!(state.stack(at(0, 0)).tokens().len(), 2);
-    assert!(!state.legal_actions().contains(&Action::Fire(Yellow)));
+    assert!(!state.offers().contains(&Action::Fire(Yellow)));
 }
 
 /// The kind of token the player holds after `actions`.
@@ -315,10 +318,7 @@ fn the_pulled_token_must_be_placed_and_done_is_not_legal() {
     for color in Color::ALL {
         assert_rejected_and_unchanged(&state, Action::Fire(color));
     }
-    assert!(state
-        .legal_actions()
-        .iter()
-        .all(|a| matches!(a, Action::Space(_))));
+    assert!(state.offers().iter().all(|a| matches!(a, Action::Space(_))));
 }
 
 #[test]
@@ -332,8 +332,8 @@ fn the_legal_places_are_every_space_with_room_including_the_yellows_own() {
     let mut state = after_placing(solid(Yellow), at(0, 0), &others);
     apply_all(&mut state, &[Action::Fire(Yellow)]);
 
-    assert_eq!(state.legal_actions(), every_space_except(&[at(1, 0)]));
-    assert!(state.legal_actions().contains(&Action::Space(at(0, 0))));
+    assert_eq!(state.offers(), every_space_except(&[at(1, 0)]));
+    assert!(state.offers().contains(&Action::Space(at(0, 0))));
     assert_rejected_and_unchanged(&state, Action::Space(at(1, 0)));
 }
 
@@ -346,7 +346,7 @@ fn a_full_stack_is_not_a_legal_place_even_when_the_yellow_is_on_it() {
         &[(at(0, 0), &[solid(Red), solid(Navy)])],
     );
     apply_all(&mut state, &[Action::Fire(Yellow)]);
-    assert_eq!(state.legal_actions(), every_space_except(&[at(0, 0)]));
+    assert_eq!(state.offers(), every_space_except(&[at(0, 0)]));
 }
 
 // ---- After placing the pulled token (§5, R-20, R-14) --------------------------------------
@@ -368,7 +368,7 @@ fn placing_on_top_of_the_yellow_makes_the_new_token_the_one_on_offer() {
         [yellow],
         "the new token has not fired"
     );
-    assert!(state.legal_actions().contains(&Action::Done));
+    assert!(state.offers().contains(&Action::Done));
 }
 
 #[test]
@@ -381,11 +381,11 @@ fn a_pulled_red_beside_a_token_offers_fire_red_and_with_none_beside_it_does_not(
 
     // Beside the Yellow on (0,0): Fire(Red) is offered, besides Done.
     let beside = after(&fired, &[Action::Space(at(1, 0))]);
-    assert_eq!(beside.legal_actions(), [Action::Done, Action::Fire(Red)]);
+    assert_eq!(beside.offers(), [Action::Done, Action::Fire(Red)]);
 
     // Two steps away from the only token: only Done.
     let alone = after(&fired, &[Action::Space(at(2, 0))]);
-    assert_eq!(alone.legal_actions(), [Action::Done]);
+    assert_eq!(alone.offers(), [Action::Done]);
 }
 
 #[test]
@@ -397,11 +397,11 @@ fn a_pulled_green_can_fire_a_neighbour_but_not_the_yellow_that_pulled_it() {
         |s| pulled_kind_after(s, &[Action::Fire(Yellow)]) == solid(Green),
     );
     let mut state = after(&start, &[Action::Fire(Yellow), Action::Space(at(1, 0))]);
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Green)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Green)]);
 
     apply_all(&mut state, &[Action::Fire(Green)]);
     // The Yellow on (0,0) is fired, so the Navy is the only target.
-    assert_eq!(state.legal_actions(), spaces(&[at(2, 0)]));
+    assert_eq!(state.offers(), spaces(&[at(2, 0)]));
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn a_pulled_green_with_only_the_fired_yellow_beside_it_offers_no_fire() {
         |s| pulled_kind_after(s, &[Action::Fire(Yellow)]) == solid(Green),
     );
     let state = after(&start, &[Action::Fire(Yellow), Action::Space(at(1, 0))]);
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
 }
 
 #[test]
@@ -467,7 +467,7 @@ fn the_same_yellow_cannot_fire_twice_in_a_turn() {
         |s| pulled_kind_after(s, &[Action::Fire(Yellow)]) == solid(Navy),
     );
     let state = after(&start, &[Action::Fire(Yellow), Action::Space(at(1, 0))]);
-    assert!(!state.legal_actions().contains(&Action::Fire(Yellow)));
+    assert!(!state.offers().contains(&Action::Fire(Yellow)));
     assert_rejected_and_unchanged(&state, Action::Fire(Yellow));
 }
 
@@ -494,7 +494,7 @@ fn green_placed(others: &[(SpaceId, &[TokenKind])]) -> GameState {
 #[test]
 fn a_green_with_only_a_yellow_beside_it_may_fire_it() {
     let state = green_placed(&[(at(1, 0), &[solid(Yellow)])]);
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Green)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Green)]);
 }
 
 #[test]
@@ -505,7 +505,7 @@ fn a_green_firing_a_solid_yellow_makes_the_player_pull_and_place() {
     let bag_before = state.bag().to_vec();
 
     apply_all(&mut state, &[Action::Fire(Green)]);
-    assert_eq!(state.legal_actions(), spaces(&[at(1, 0)]));
+    assert_eq!(state.offers(), spaces(&[at(1, 0)]));
     apply_all(&mut state, &[Action::Space(at(1, 0))]);
 
     // The Yellow fires at once: no choice of ability for a solid token.
@@ -515,7 +515,7 @@ fn a_green_firing_a_solid_yellow_makes_the_player_pull_and_place() {
     assert!(bag_before.contains(&state.held()[0]));
     assert_eq!(state.bag().len(), 33);
     assert_rejected_and_unchanged(&state, Action::Done);
-    assert_eq!(state.legal_actions(), every_space_except(&[]));
+    assert_eq!(state.offers(), every_space_except(&[]));
 
     // The pulled token is placed, and is on offer: neither Green nor Yellow is on offer again.
     let pulled = held(&state);
@@ -530,10 +530,7 @@ fn a_green_firing_a_yellow_red_hybrid_chooses_yellow_then_pulls() {
     let mut state = green_placed(&[(at(1, 0), &[hybrid(YELLOW_RED)])]);
     apply_all(&mut state, &[Action::Fire(Green), Action::Space(at(1, 0))]);
     assert_eq!(state.phase(), Phase::GreenAbility);
-    assert_eq!(
-        state.legal_actions(),
-        [Action::Fire(Yellow), Action::Fire(Red)]
-    );
+    assert_eq!(state.offers(), [Action::Fire(Yellow), Action::Fire(Red)]);
 
     apply_all(&mut state, &[Action::Fire(Yellow)]);
     assert_eq!(state.phase(), Phase::Place);
@@ -544,13 +541,10 @@ fn a_green_firing_a_yellow_red_hybrid_chooses_yellow_then_pulls() {
 #[test]
 fn a_green_may_target_the_yellow_sky_hybrid_and_both_colors_are_offered() {
     let mut state = green_placed(&[(at(1, 0), &[hybrid(YELLOW_SKY)])]);
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Green)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Green)]);
     apply_all(&mut state, &[Action::Fire(Green), Action::Space(at(1, 0))]);
     assert_eq!(state.phase(), Phase::GreenAbility);
-    assert_eq!(
-        state.legal_actions(),
-        [Action::Fire(Yellow), Action::Fire(Sky)]
-    );
+    assert_eq!(state.offers(), [Action::Fire(Yellow), Action::Fire(Sky)]);
 
     apply_all(&mut state, &[Action::Fire(Yellow)]);
     assert_eq!(state.phase(), Phase::Place);
@@ -578,9 +572,9 @@ fn a_green_that_fired_a_yellow_that_pulled_a_green_can_start_a_second_chain() {
         ],
     );
     // (2,-1) touches (1,0) (fired) and (2,0) (the Navy, unfired).
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Green)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Green)]);
     apply_all(&mut state, &[Action::Fire(Green)]);
-    assert_eq!(state.legal_actions(), spaces(&[at(2, 0)]));
+    assert_eq!(state.offers(), spaces(&[at(2, 0)]));
 }
 
 #[test]
@@ -591,7 +585,7 @@ fn a_yellow_already_fired_cannot_be_targeted_by_a_green() {
         |s| pulled_kind_after(s, &[Action::Fire(Yellow)]) == solid(Green),
     );
     let state = after(&start, &[Action::Fire(Yellow), Action::Space(at(0, 0))]);
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
 }
 
 // ---- Every color is available now ------------------------------------------------------------
@@ -600,7 +594,7 @@ fn a_yellow_already_fired_cannot_be_targeted_by_a_green() {
 fn the_sky_and_its_hybrids_offer_fire_sky_and_a_green_may_target_them() {
     // A placed Sky can fire, beside a token or not.
     let sky = after_placing(solid(Sky), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(sky.legal_actions(), [Action::Done, Action::Fire(Sky)]);
+    assert_eq!(sky.offers(), [Action::Done, Action::Fire(Sky)]);
 
     // A hybrid with Sky offers both of its colors.
     let yellow_sky = after_placing(hybrid(YELLOW_SKY), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
@@ -616,20 +610,14 @@ fn the_sky_and_its_hybrids_offer_fire_sky_and_a_green_may_target_them() {
 
     // A Green may target a solid Sky, so it is offered Fire even when that is all there is.
     let only_sky = green_placed(&[(at(1, 0), &[solid(Sky)])]);
-    assert_eq!(
-        only_sky.legal_actions(),
-        [Action::Done, Action::Fire(Green)]
-    );
+    assert_eq!(only_sky.offers(), [Action::Done, Action::Fire(Green)]);
     let mut mixed = green_placed(&[
         (at(1, 0), &[solid(Sky)]),
         (at(-1, 0), &[solid(Yellow)]),
         (at(0, 1), &[hybrid(YELLOW_SKY)]),
     ]);
     apply_all(&mut mixed, &[Action::Fire(Green)]);
-    assert_eq!(
-        mixed.legal_actions(),
-        spaces(&[at(1, 0), at(-1, 0), at(0, 1)])
-    );
+    assert_eq!(mixed.offers(), spaces(&[at(1, 0), at(-1, 0), at(0, 1)]));
 }
 
 // ---- Scoring after a chain (§4.2) ----------------------------------------------------------
@@ -658,7 +646,7 @@ fn a_card_whose_pattern_only_exists_after_a_chain_can_be_scored() {
     // Without the chain the line is Red, Red, empty: nothing can be scored.
     let skipped = after(&start, &[Action::Space(at(0, -2)), Action::Done]);
     assert_eq!(skipped.phase(), Phase::Score);
-    assert_eq!(skipped.legal_actions(), [Action::Done]);
+    assert_eq!(skipped.offers(), [Action::Done]);
 
     let mut state = after(
         &start,
@@ -670,10 +658,7 @@ fn a_card_whose_pattern_only_exists_after_a_chain_can_be_scored() {
         ],
     );
     assert_eq!(state.phase(), Phase::Score);
-    assert_eq!(
-        state.legal_actions(),
-        [Action::Done, Action::ScoreCard(card(1))]
-    );
+    assert_eq!(state.offers(), [Action::Done, Action::ScoreCard(card(1))]);
     apply_all(&mut state, &[Action::ScoreCard(card(1))]);
     assert_eq!(state.scored(Player::One), [card(1)]);
 }
@@ -793,7 +778,7 @@ fn a_yellows_pull_that_empties_the_bag_triggers_the_end_and_the_opponent_gets_th
     apply_all(&mut state, &[Action::Done]);
     assert_eq!(state.phase(), Phase::LastChance);
     assert_eq!(state.to_move(), Player::Two);
-    assert!(!state.legal_actions().contains(&Action::Pull));
+    assert!(!state.offers().contains(&Action::Pull));
     apply_all(&mut state, &[Action::Done]);
     assert!(state.is_terminal());
     assert_eq!(state.hand(Player::Two), opponent_hand);
@@ -824,7 +809,7 @@ fn the_end_stays_triggered_after_the_extras_go_in_and_the_game_still_ends_this_t
     assert_eq!(state.phase(), Phase::LastChance, "no new turn starts");
     assert_eq!(state.to_move(), Player::Two);
     assert_eq!(state.bag().len(), 5, "no one pulls from the bag again");
-    assert!(!state.legal_actions().contains(&Action::Pull));
+    assert!(!state.offers().contains(&Action::Pull));
 }
 
 #[test]
