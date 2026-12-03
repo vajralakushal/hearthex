@@ -42,6 +42,9 @@ In every scenario, spaces not listed are empty, and the test builds the position
 pulls and the deck order named in it.
 The positions are not taken from real games: the 6 starting tokens are absent unless a scenario
 lists them.
+G-03 and G-05 are the exception to "spaces not listed are empty". Their bags are nearly empty and all 42
+tokens must be somewhere (law L1), so the tokens those two scenarios do not mention sit on spaces they do
+not name.
 
 ### G-01: Green chain into a Navy that moves an uncovered token
 Status: CONFIRMED
