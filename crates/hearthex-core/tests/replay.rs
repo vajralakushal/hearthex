@@ -66,18 +66,20 @@ fn seed_1_with_the_first_legal_action_plays_this_exact_game() {
     assert_eq!(last.outcome(), Some(Outcome::SharedWin));
 }
 
-/// Seed 1 again, with the uniform random policy driven by `Lcg(25)`. This game fires 3 times and
-/// Player Two scores 2 cards. The test generator is part of the pin: changing
-/// `tests/common/lcg.rs` moves it.
+/// Seed 1 again, with the uniform random policy driven by `Lcg(25)`. This game fires 12 times
+/// (Green 2, Navy 5, Red 1, Purple 4) and Player Two scores 2 cards. The test generator is part
+/// of the pin: changing `tests/common/lcg.rs` moves it.
 ///
-/// The Red ability added the `Fire` actions and the Red choices, so the same stream picks other
-/// actions than before: the game used to take 125 actions and end 10 to 5 for Player One. That
-/// move was expected, and the first-legal-action game above did not move.
+/// The Navy, Purple and Green abilities added more `Fire` actions and their choices, so the same
+/// stream picks other actions than before: the game used to take 129 actions, and now takes 159.
+/// The final score, 3 to 7 for Player Two, came out the same by chance. That move was expected, and
+/// the first-legal-action game above did not move. (Before the Red ability, the game took 125
+/// actions and ended 10 to 5 for Player One.)
 #[test]
 fn seed_1_with_the_random_policy_plays_this_exact_game() {
     let mut rng = Lcg(25);
     let (last, actions) = play::play(1, play::uniform(&mut rng), |_, _, _| {});
-    assert_eq!(actions.len(), 129);
+    assert_eq!(actions.len(), 159);
     assert_eq!(last.scores(), [3, 7]);
     assert_eq!(last.outcome(), Some(Outcome::Win(Player::Two)));
 }

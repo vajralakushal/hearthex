@@ -1,15 +1,15 @@
 //! The scenarios of `GOLDEN_SCENARIOS.md` that this engine can play so far. Kushal wrote the
 //! expected outcomes. Never change them to make a test pass: if the engine disagrees, ask.
 //!
-//! G-06 Part A is here. G-06 Part B needs the Green ability, and G-01, G-02, G-03 and G-05 need
-//! abilities or coins, so they are not written yet.
+//! G-01, G-04 and G-06 are here. G-02, G-03 and G-05 need coins, the Sky or the Yellow, so they are
+//! not written yet.
 
 #[path = "common/sketch.rs"]
 mod sketch;
 
 use hearthex_core::{
-    goal_card, Action, Color, GameState, Phase, Player, Position, SpaceId, Stack, TokenKind,
-    SPACE_COUNT,
+    goal_card, Action, Color, GameState, Phase, Player, Position, SpaceId, Stack, TokenId,
+    TokenKind, SPACE_COUNT,
 };
 use sketch::{apply_all, at, card, solid};
 
@@ -109,4 +109,126 @@ fn g06_part_a_a_red_with_no_neighbour_can_be_placed_but_not_fired() {
     for color in Color::ALL {
         assert!(!state.legal_actions().contains(&Action::Fire(color)));
     }
+}
+
+/// G-06 Part B, built from its text. The Green is held and not yet placed.
+fn g06_part_b_start() -> GameState {
+    Position::new()
+        .phase(Phase::Place)
+        .to_move(Player::One)
+        .stack(at(2, -2), &[solid(Color::Green)])
+        .held(solid(Color::Green))
+        .build()
+        .expect("G-06 Part B start is a valid position")
+}
+
+/// G-06 Part B: "Start: Board: (2,-2)=[Green]. (1,-1), (1,0), (2,0) are empty. P1 has pulled a
+/// solid Green. 1. P1 places the Green at (2,-1). Fire is offered, because the Green at (2,-2) is
+/// adjacent and unfired. 2. P1 fires -> target the Green at (2,-2). That Green has no unfired
+/// neighbour, so nothing happens. Expected: board unchanged. Both Greens count as fired this
+/// turn. P1 moves on to SCORE."
+#[test]
+fn g06_part_b_a_green_may_fire_a_neighbour_that_has_nothing_to_do() {
+    let mut state = g06_part_b_start();
+    for (q, r) in [(1, -1), (1, 0), (2, 0)] {
+        assert!(state.stack(at(q, r)).is_empty(), "({q},{r}) starts empty");
+    }
+    let old_green = state.stack(at(2, -2)).top().expect("a Green at (2,-2)");
+
+    // 1. P1 places the Green at (2,-1). Fire is offered.
+    apply_all(&mut state, &[Action::Space(at(2, -1))]);
+    let placed = state.stack(at(2, -1)).top().expect("the placed Green");
+    assert_eq!(state.phase(), Phase::AfterPlace);
+    assert_eq!(
+        state.legal_actions(),
+        [Action::Done, Action::Fire(Color::Green)]
+    );
+    let board_before_firing = whole_board(&state);
+
+    // 2. P1 fires and targets the Green at (2,-2). It is the only target. Nothing else happens.
+    apply_all(&mut state, &[Action::Fire(Color::Green)]);
+    assert_eq!(state.phase(), Phase::GreenTarget);
+    assert_eq!(state.legal_actions(), [Action::Space(at(2, -2))]);
+    apply_all(&mut state, &[Action::Space(at(2, -2))]);
+
+    // Expected: board unchanged, both Greens fired, P1 moves on to SCORE.
+    assert_eq!(whole_board(&state), board_before_firing);
+    assert_eq!(state.fired_this_turn(), [placed, old_green]);
+    assert_eq!(state.phase(), Phase::Score);
+    assert_eq!(state.to_move(), Player::One);
+}
+
+/// G-01: Green chain into a Navy that moves an uncovered token.
+/// Board: (1,0)=[Green] (2,-1)=[Navy] (2,-2)=[Yellow, Red]. P1 has pulled a solid Green.
+#[test]
+fn g01_green_chain_into_a_navy_that_moves_an_uncovered_token() {
+    let mut state = Position::new()
+        .phase(Phase::Place)
+        .to_move(Player::One)
+        .stack(at(1, 0), &[solid(Color::Green)])
+        .stack(at(2, -1), &[solid(Color::Navy)])
+        .stack(at(2, -2), &[solid(Color::Yellow), solid(Color::Red)])
+        .held(solid(Color::Green))
+        .build()
+        .expect("G-01 start is a valid position");
+    let green_at_1_0 = state.stack(at(1, 0)).top().unwrap();
+    let navy = state.stack(at(2, -1)).top().unwrap();
+    let [yellow, red]: [TokenId; 2] = state.stack(at(2, -2)).tokens().try_into().unwrap();
+
+    // 1. P1 places the Green at (0,0) and fires it -> target the Green at (1,0).
+    apply_all(&mut state, &[Action::Space(at(0, 0))]);
+    let placed_green = state.stack(at(0, 0)).top().unwrap();
+    assert!(state.legal_actions().contains(&Action::Fire(Color::Green)));
+    apply_all(&mut state, &[Action::Fire(Color::Green)]);
+    assert_eq!(state.phase(), Phase::GreenTarget);
+    assert_eq!(state.legal_actions(), [Action::Space(at(1, 0))]);
+    apply_all(&mut state, &[Action::Space(at(1, 0))]);
+
+    // 2. The Green at (1,0) fires -> target the Navy at (2,-1).
+    assert_eq!(state.phase(), Phase::GreenTarget);
+    assert_eq!(state.firing(), Some(green_at_1_0));
+    // Not legal at step 2: targeting the Green at (0,0), which is already fired.
+    assert!(!state.legal_actions().contains(&Action::Space(at(0, 0))));
+    assert_eq!(state.legal_actions(), [Action::Space(at(2, -1))]);
+    apply_all(&mut state, &[Action::Space(at(2, -1))]);
+
+    // 3. The Navy moves the Red from (2,-2) to (1,-1). This uncovers the Yellow at (2,-2).
+    assert_eq!(state.phase(), Phase::NavyFirstSource);
+    assert_eq!(state.firing(), Some(navy));
+    assert!(state.legal_actions().contains(&Action::Space(at(2, -2))));
+    apply_all(
+        &mut state,
+        &[Action::Space(at(2, -2)), Action::Space(at(1, -1))],
+    );
+    assert_eq!(
+        state.stack(at(2, -2)).top(),
+        Some(yellow),
+        "the Yellow is uncovered"
+    );
+
+    // 4. The Navy moves the Yellow from (2,-2) to (2,-1), on top of the Navy itself.
+    assert_eq!(state.phase(), Phase::NavySecondSource);
+    // Not legal at step 4: moving the Red again, although it is still adjacent to the Navy.
+    assert!(!state.legal_actions().contains(&Action::Space(at(1, -1))));
+    assert!(state.legal_actions().contains(&Action::Space(at(2, -2))));
+    apply_all(&mut state, &[Action::Space(at(2, -2))]);
+    assert!(state.legal_actions().contains(&Action::Space(at(2, -1))));
+    apply_all(&mut state, &[Action::Space(at(2, -1))]);
+
+    // Expected board: (0,0)=[Green] (1,0)=[Green] (2,-1)=[Navy, Yellow] (1,-1)=[Red], (2,-2) empty.
+    assert_eq!(state.stack(at(0, 0)).tokens(), [placed_green]);
+    assert_eq!(state.stack(at(1, 0)).tokens(), [green_at_1_0]);
+    assert_eq!(state.stack(at(2, -1)).tokens(), [navy, yellow]);
+    assert_eq!(state.stack(at(1, -1)).tokens(), [red]);
+    assert!(state.stack(at(2, -2)).is_empty());
+    let occupied = (0..SPACE_COUNT)
+        .filter(|&i| !state.stack(SpaceId::new(i).unwrap()).is_empty())
+        .count();
+    assert_eq!(occupied, 4, "no other space holds a token");
+
+    // Fired this turn: the placed Green, the Green at (1,0), the Navy. The Red and Yellow are not.
+    assert_eq!(state.fired_this_turn(), [placed_green, green_at_1_0, navy]);
+    assert!(!state.fired_this_turn().contains(&red));
+    assert!(!state.fired_this_turn().contains(&yellow));
+    assert_eq!(state.phase(), Phase::Score);
 }
