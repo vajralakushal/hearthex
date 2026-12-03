@@ -23,5 +23,7 @@ pub use ids::{
 };
 pub use matcher::{find_match, TopTokens};
 pub use phase::Phase;
-pub use state::{new_game, GameState, Stack, StackFull};
+pub use state::{
+    new_game, GameState, IllegalAction, Outcome, Position, PositionError, Stack, StackFull,
+};
 pub use token::{TokenId, TOKEN_COUNT};

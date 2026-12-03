@@ -1,0 +1,99 @@
+//! Whole games played at random from setup to the final scores, with every law checked after
+//! every action: L1 to L5 and L10 to L15, plus a replica that replays each action (L16).
+//!
+//! L6 to L9 are about abilities and the coin, which do not exist yet. L17 and L18 are about
+//! `observation`, which does not exist yet.
+
+mod common;
+#[path = "common/lcg.rs"]
+mod lcg;
+#[path = "common/naive_matcher.rs"]
+mod naive_matcher;
+#[path = "common/play.rs"]
+mod play;
+#[path = "common/turn_laws.rs"]
+mod turn_laws;
+
+use common::laws::check_all;
+use hearthex_core::{GameState, Outcome, Player};
+use lcg::Lcg;
+use turn_laws::{check_state, GameChecker, GameReport, Trigger};
+
+const GAMES: u64 = 2_000;
+
+/// Play one game from `seed` with every law checked after every action.
+fn checked_random_game(seed: u64) -> (GameState, GameReport) {
+    let start = GameState::new(seed);
+    check_all(&start);
+    check_state(&start);
+
+    // The policy has its own generator, so the choices do not depend on the engine's.
+    let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32);
+    let mut checker = GameChecker::default();
+    // L16: a second game fed the same actions stays equal to the first after every step.
+    let mut replica = GameState::new(seed);
+    let (last, _) = play::play(seed, play::uniform(&mut rng), |before, action, after| {
+        check_all(after);
+        check_state(after);
+        checker.check_step(before, action, after);
+        replica
+            .apply(action)
+            .unwrap_or_else(|_| panic!("seed {seed}: the replica rejected {action:?}"));
+        assert_eq!(&replica, after, "L16: seed {seed} replayed differently");
+    });
+    let report = checker.finish(&last);
+    (last, report)
+}
+
+#[test]
+fn random_games_obey_every_law_after_every_action() {
+    let (mut actions, mut score_cards) = (0, 0);
+    let (mut by_bag, mut by_deck) = (0, 0);
+    let mut games_with_last_chance_scoring = 0;
+    let (mut one_wins, mut two_wins, mut shared) = (0, 0, 0);
+    let (mut fewest_turns, mut most_turns) = (usize::MAX, 0);
+
+    for seed in 0..GAMES {
+        let (last, report) = checked_random_game(seed);
+        actions += report.actions;
+        score_cards += report.score_cards;
+        match report.trigger {
+            Trigger::Bag => by_bag += 1,
+            Trigger::Deck => by_deck += 1,
+        }
+        if report.last_chance_score_cards > 0 {
+            games_with_last_chance_scoring += 1;
+        }
+        match last.outcome().expect("a finished game has an outcome") {
+            Outcome::Win(Player::One) => one_wins += 1,
+            Outcome::Win(Player::Two) => two_wins += 1,
+            Outcome::SharedWin => shared += 1,
+        }
+        fewest_turns = fewest_turns.min(report.turns);
+        most_turns = most_turns.max(report.turns);
+    }
+
+    println!(
+        "{GAMES} games, {actions} actions, {score_cards} ScoreCard actions\n\
+         ended by the bag: {by_bag}, by the deck: {by_deck}\n\
+         games with last-chance scoring: {games_with_last_chance_scoring}\n\
+         wins: One {one_wins}, Two {two_wins}, shared {shared}\n\
+         turns per game: {fewest_turns} to {most_turns}"
+    );
+
+    // The run only means something if the games were varied.
+    assert!(score_cards >= 1_000, "only {score_cards} cards were scored");
+    assert!(by_bag > 0, "no game ended by emptying the bag");
+    // The other trigger, drawing the last goal card, is asserted only in `tests/turn_rules.rs`,
+    // on built positions. It is not asserted here because it has never happened in these games,
+    // and I cannot prove it is impossible. Without coins the deck of 38 only shrinks when a
+    // player scores (REFRESH draws back up to 2), so it needs 38 scored cards within the 30
+    // turns of a game, and a turn scores at most 2. That is allowed on paper (up to 60) but far
+    // from play: random play scores about 1.8 cards a game, and a greedy player that picks each
+    // placement to make the most held cards scorable reached at most 20 in 300 games.
+    assert!(
+        games_with_last_chance_scoring > 0,
+        "no game scored a card on the last chance"
+    );
+    assert!(one_wins > 0 && two_wins > 0, "one player never won");
+}

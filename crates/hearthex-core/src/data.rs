@@ -51,6 +51,8 @@ pub struct Components {
     /// Indexed by hybrid position, as in [`TokenKind::hybrid`].
     pub hybrids: [[Color; 2]; HYBRID_COUNT],
     pub coins_per_player: usize,
+    /// Points an unspent coin is worth at game end.
+    pub coin_value: usize,
     pub hand_size: usize,
     pub max_stack_height: usize,
     /// The Fire Up Chart, highest first. It is [`Color::ALL`].
@@ -194,6 +196,7 @@ fn parse_components(text: &str) -> ParseResult<Components> {
     #[derive(Deserialize)]
     struct Coins {
         per_player: usize,
+        value_at_end: usize,
     }
     #[derive(Deserialize)]
     struct Hand {
@@ -237,6 +240,7 @@ fn parse_components(text: &str) -> ParseResult<Components> {
         solids_per_color: file.solid_tokens.per_color,
         hybrids,
         coins_per_player: file.coins.per_player,
+        coin_value: file.coins.value_at_end,
         hand_size: file.hand.size,
         max_stack_height: file.stack.max_height,
         fire_up_order,
