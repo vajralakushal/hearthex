@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+
+jobs:
+  rust:
+    name: Format, lint, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  spec-files:
+    name: Spec files unchanged
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fail if spec files changed without the spec-change label
+        env:
+          BASE: ${{ github.base_ref }}
+          ALLOWED: ${{ contains(github.event.pull_request.labels.*.name, 'spec-change') }}
+        run: |
+          changed=$(git diff --name-only "origin/$BASE...HEAD" -- RULES.md LAWS.md GOLDEN_SCENARIOS.md data/)
+          if [ -z "$changed" ]; then
+            echo "No spec files changed."
+            exit 0
+          fi
+          echo "Spec files changed:"
+          echo "$changed"
+          if [ "$ALLOWED" = "true" ]; then
+            echo "Allowed: the PR has the spec-change label."
+            exit 0
+          fi
+          echo "Only Kushal changes these files. He adds the spec-change label to allow it."
+          exit 1
