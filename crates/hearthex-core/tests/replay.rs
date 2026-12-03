@@ -5,7 +5,7 @@ mod lcg;
 #[path = "common/play.rs"]
 mod play;
 
-use hearthex_core::{Action, GameState, Outcome, Player};
+use hearthex_core::{Action, GameState, Outcome};
 use lcg::Lcg;
 
 /// Replay `actions` on a fresh game from `seed`, returning the state after each one.
@@ -66,20 +66,22 @@ fn seed_1_with_the_first_legal_action_plays_this_exact_game() {
     assert_eq!(last.outcome(), Some(Outcome::SharedWin));
 }
 
-/// Seed 1 again, with the uniform random policy driven by `Lcg(25)`. This game fires 12 times
-/// (Green 2, Navy 5, Red 1, Purple 4) and Player Two scores 2 cards. The test generator is part
+/// Seed 1 again, with the uniform random policy driven by `Lcg(25)`. This game fires 13 times
+/// (Yellow 4, Red 1, Navy 3, Purple 3, Green 2), lasts 26 turns because the Yellows' pulls take
+/// tokens out of the bag, and ends 3 to 3 with nobody scoring a card. The test generator is part
 /// of the pin: changing `tests/common/lcg.rs` moves it.
 ///
-/// The Navy, Purple and Green abilities added more `Fire` actions and their choices, so the same
-/// stream picks other actions than before: the game used to take 129 actions, and now takes 159.
-/// The final score, 3 to 7 for Player Two, came out the same by chance. That move was expected, and
-/// the first-legal-action game above did not move. (Before the Red ability, the game took 125
+/// The Yellow ability added `Fire(Yellow)` actions and the pulls and placings that follow, so the
+/// same stream picks other actions than before: the game used to take 159 actions and end 3 to 7
+/// for Player Two, and now takes 140 and ends in a shared win. That move was expected, and the
+/// first-legal-action game above did not move. (Before the Navy, Purple and Green abilities, the
+/// game took 129 actions and ended 3 to 7 for Player Two. Before the Red ability, it took 125
 /// actions and ended 10 to 5 for Player One.)
 #[test]
 fn seed_1_with_the_random_policy_plays_this_exact_game() {
     let mut rng = Lcg(25);
     let (last, actions) = play::play(1, play::uniform(&mut rng), |_, _, _| {});
-    assert_eq!(actions.len(), 159);
-    assert_eq!(last.scores(), [3, 7]);
-    assert_eq!(last.outcome(), Some(Outcome::Win(Player::Two)));
+    assert_eq!(actions.len(), 140);
+    assert_eq!(last.scores(), [3, 3]);
+    assert_eq!(last.outcome(), Some(Outcome::SharedWin));
 }

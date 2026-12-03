@@ -99,10 +99,12 @@ fn a_solid_red_with_an_adjacent_token_offers_fire_red_or_done() {
 }
 
 #[test]
-fn the_yellow_red_hybrid_offers_only_fire_red() {
+fn the_yellow_red_hybrid_offers_fire_yellow_and_fire_red() {
     let state = after_placing(hybrid(YELLOW_RED), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(fire_actions(&state), [Action::Fire(Red)]);
-    assert_rejected_and_unchanged(&state, Action::Fire(Yellow));
+    assert_eq!(
+        fire_actions(&state),
+        [Action::Fire(Yellow), Action::Fire(Red)]
+    );
 }
 
 #[test]
