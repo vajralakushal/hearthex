@@ -40,9 +40,11 @@ the expected outcome is his and agents never change it.
 
 In every scenario, spaces not listed are empty, and the test builds the position directly and arranges the
 pulls and the deck order named in it.
+The positions are not taken from real games: the 6 starting tokens are absent unless a scenario
+lists them.
 
 ### G-01: Green chain into a Navy that moves an uncovered token
-Status: DRAFT
+Status: CONFIRMED
 Rulings tested: R-14, R-15, R-17
 Start:
   Board: (1,0)=[Green]  (2,-1)=[Navy]  (2,-2)=[Yellow, Red]
@@ -59,7 +61,7 @@ Expected:
   Not legal at step 4: moving the Red again, although it is still adjacent to the Navy
 
 ### G-02: Coin during SCORE, one token used by two cards
-Status: DRAFT
+Status: CONFIRMED
 Rulings tested: R-11 (case 4), R-24, R-27
 Start:
   Board: (-1,0)=[Red]  (0,0)=[Red]  (1,0)=[Green]  (0,-1)=[Red]  (0,1)=[Navy]
@@ -81,7 +83,7 @@ Expected:
   Not legal at any step: scoring card 12
 
 ### G-03: Sky fired with 2 tokens left in the bag
-Status: DRAFT
+Status: CONFIRMED
 Rulings tested: R-16, R-29
 Start:
   Bag: Sky, Red, Purple (3 tokens). Extras: all 6, untouched. Spaces (2,0) and (2,-1) are empty.
@@ -96,7 +98,7 @@ Expected:
   Not legal after step 3: firing the placed Yellow
 
 ### G-04: One hybrid counts as two different colors for two cards
-Status: DRAFT
+Status: CONFIRMED
 Rulings tested: R-08, R-24, hybrid scoring (§6)
 Start:
   Board: (-2,0)=[Yellow]  (-1,0)=[Yellow/Red hybrid]  (0,0)=[Green, Navy]  (-1,-1)=[Red]  (-1,1)=[Sky]
@@ -109,7 +111,7 @@ Expected:
   If (0,0) were [Navy, Green] instead, card 2 would not match: the Navy is covered.
 
 ### G-05: Yellow chain on the final turn
-Status: DRAFT
+Status: CONFIRMED
 Rulings tested: R-23, R-32
 Start:
   Bag: 1 token, a solid Yellow. Extras: all 6, untouched. Spaces (2,0), (2,-1), (2,-2) are empty.
@@ -124,7 +126,7 @@ Expected:
   The game is over after P2's last chance.
 
 ### G-06: Fire with nothing to do
-Status: DRAFT
+Status: CONFIRMED
 Rulings tested: R-14, R-20, R-30
 Part A
   Start: (2,-2), (1,-2), (1,-1), (2,-1) are all empty. P1 has pulled a solid Red.
