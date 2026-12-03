@@ -1,8 +1,7 @@
 //! The scenarios of `GOLDEN_SCENARIOS.md` that this engine can play so far. Kushal wrote the
 //! expected outcomes. Never change them to make a test pass: if the engine disagrees, ask.
 //!
-//! G-01, G-04, G-05 and G-06 are here. G-02 and G-03 need the coin or the Sky, so they are not
-//! written yet.
+//! G-01, G-03, G-04, G-05 and G-06 are here. G-02 needs the coin, so it is not written yet.
 
 #[path = "common/sketch.rs"]
 mod sketch;
@@ -379,4 +378,174 @@ fn g05_yellow_chain_on_the_final_turn() {
     assert!(state.is_terminal());
     assert!(state.legal_actions().is_empty());
     assert_eq!(state.bag().len(), 4);
+}
+
+/// How many seeds G-03 tries before it gives up looking for the pulls the scenario names.
+const G03_SEED_BOUND: u64 = 5_000;
+
+/// G-03's start. The bag holds a Sky, a Red and a Purple, and the extras are the default six. The
+/// other 33 tokens must be somewhere (law L1), and `GOLDEN_SCENARIOS.md` says they sit on spaces
+/// the scenario does not name, so they are stacked three high on every space but (2,0) and
+/// (2,-1). Which tokens the Sky pulls depends on the seed.
+fn g03_start(seed: u64) -> GameState {
+    let kept_free = [at(2, 0), at(2, -1)];
+    let extras = Color::ALL.map(solid);
+    let bag = [solid(Color::Sky), solid(Color::Red), solid(Color::Purple)];
+    let mut leftover: Vec<TokenKind> = TokenId::all().map(TokenId::kind).collect();
+    for kind in bag.iter().chain(&extras) {
+        let at = leftover.iter().position(|k| k == kind).unwrap();
+        leftover.remove(at);
+    }
+    let parking: Vec<SpaceId> = (0..SPACE_COUNT)
+        .filter_map(SpaceId::new)
+        .filter(|space| !kept_free.contains(space))
+        .collect();
+    assert_eq!(leftover.len(), 33);
+    let mut position = Position::new().bag(&bag).extras(&extras).seed(seed);
+    let stacks = parking
+        .into_iter()
+        .zip(leftover.chunks(components().max_stack_height));
+    for (space, kinds) in stacks {
+        position = position.stack(space, kinds);
+    }
+    position.build().expect("G-03 start is a valid position")
+}
+
+/// The kinds, in `TokenKind` order.
+fn sorted_kinds(tokens: &[TokenId]) -> Vec<TokenKind> {
+    let mut kinds: Vec<TokenKind> = tokens.iter().map(|t| t.kind()).collect();
+    kinds.sort_by_key(|k| k.index());
+    kinds
+}
+
+/// The kinds G-03's Sky pulls with this seed, or `None` for a seed that cannot play the scenario
+/// because the turn's own pull is not the Sky. The scenario's actions are played as far as the
+/// Sky's pull.
+fn g03_sky_pulls(seed: u64) -> Option<Vec<TokenKind>> {
+    let mut state = g03_start(seed);
+    state.apply(Action::Pull).ok()?;
+    if state.held()[0].kind() != solid(Color::Sky) {
+        return None;
+    }
+    state.apply(Action::Space(at(2, 0))).ok()?;
+    state.apply(Action::Fire(Color::Sky)).ok()?;
+    Some(sorted_kinds(state.held()))
+}
+
+/// G-03: Sky fired with 2 tokens left in the bag. The scenario fixes which tokens the Sky pulls:
+/// a Yellow, a Red and a Green. Pulls are random, so the test tries seeds until they come out
+/// that way (about 1 in 84).
+#[test]
+fn g03_sky_fired_with_two_tokens_left_in_the_bag() {
+    let wanted = [Color::Yellow, Color::Red, Color::Green]
+        .map(solid)
+        .to_vec();
+    let seed = (0..G03_SEED_BOUND)
+        .find(|&seed| g03_sky_pulls(seed).as_ref() == Some(&wanted))
+        .expect("some seed pulls the Sky, and then a Yellow, a Red and a Green");
+
+    // Start: Bag: Sky, Red, Purple. Extras: all 6, untouched. (2,0) and (2,-1) are empty.
+    let mut state = g03_start(seed);
+    for space in [at(2, 0), at(2, -1)] {
+        assert!(state.stack(space).is_empty(), "{space:?} starts empty");
+    }
+    assert_eq!(
+        sorted_kinds(state.bag()),
+        [Color::Sky, Color::Red, Color::Purple].map(solid)
+    );
+    assert_eq!(state.extras().len(), 6);
+    assert!(!state.end_triggered());
+    let old_extras = state.extras().to_vec();
+
+    // 1. P1 pulls the Sky (bag now Red, Purple) and places it at (2,0).
+    apply_all(&mut state, &[Action::Pull]);
+    let sky = state.held()[0];
+    assert_eq!(sky.kind(), solid(Color::Sky));
+    assert_eq!(
+        sorted_kinds(state.bag()),
+        [Color::Red, Color::Purple].map(solid),
+        "the bag is now Red, Purple"
+    );
+    assert!(!state.end_triggered(), "two tokens are left in the bag");
+    apply_all(&mut state, &[Action::Space(at(2, 0))]);
+    assert_eq!(state.phase(), Phase::AfterPlace);
+    assert!(state.legal_actions().contains(&Action::Fire(Color::Sky)));
+
+    // 2. P1 fires the Sky. The bag holds fewer than 3, so the 6 extras go in: the bag holds 8.
+    //    The pull of 3 happens in the same step, so the bag and the hand hold those 8 together.
+    let two_left = state.bag().to_vec();
+    apply_all(&mut state, &[Action::Fire(Color::Sky)]);
+    assert!(state.extras().is_empty(), "the extras went into the bag");
+    assert_eq!(state.bag().len() + state.held().len(), 8);
+    let mut eight: Vec<TokenId> = two_left.iter().chain(&old_extras).copied().collect();
+    eight.sort();
+    let mut together: Vec<TokenId> = state.bag().iter().chain(state.held()).copied().collect();
+    together.sort();
+    assert_eq!(
+        together, eight,
+        "the bag of 8 is the 2 left plus the 6 extras"
+    );
+    assert!(state.end_triggered());
+    assert_eq!(state.phase(), Phase::SkyPick);
+
+    // 3. P1 pulls Yellow, Red, Green, places the Yellow at (2,-1), and returns the Red and the
+    //    Green.
+    assert_eq!(sorted_kinds(state.held()), wanted);
+    let yellow = *state
+        .held()
+        .iter()
+        .find(|t| t.kind() == solid(Color::Yellow))
+        .expect("a Yellow was pulled");
+    assert_eq!(
+        state.legal_actions(),
+        [Color::Yellow, Color::Red, Color::Green]
+            .map(|c| Action::PickToken(solid(c)))
+            .to_vec()
+    );
+    apply_all(&mut state, &[Action::PickToken(solid(Color::Yellow))]);
+    assert_eq!(state.held(), [yellow]);
+    assert_eq!(state.phase(), Phase::Place);
+    apply_all(&mut state, &[Action::Space(at(2, -1))]);
+
+    // Expected board: (2,0)=[Sky] (2,-1)=[Yellow].
+    assert_eq!(state.stack(at(2, 0)).tokens(), [sky]);
+    assert_eq!(state.stack(at(2, -1)).tokens(), [yellow]);
+    // Bag: 7 tokens: Red 2, Purple 2, Sky 1, Navy 1, Green 1. Extras: empty.
+    assert_eq!(
+        sorted_kinds(state.bag()),
+        [
+            Color::Sky,
+            Color::Red,
+            Color::Red,
+            Color::Navy,
+            Color::Purple,
+            Color::Purple,
+            Color::Green
+        ]
+        .map(solid)
+    );
+    assert!(state.extras().is_empty());
+    assert!(state.held().is_empty());
+
+    // Not legal after step 3: firing the placed Yellow.
+    assert_eq!(state.phase(), Phase::Score);
+    assert!(!state.legal_actions().contains(&Action::Fire(Color::Yellow)));
+    let mut copy = state.clone();
+    assert!(copy.apply(Action::Fire(Color::Yellow)).is_err());
+    assert_eq!(copy, state, "the rejected Fire(Yellow) changed the state");
+    assert_eq!(state.fired_this_turn(), [sky], "only the Sky fired");
+
+    // The game ends after this turn: P1 does SCORE, then P2 gets the last chance only and pulls
+    // no token.
+    assert_eq!(state.to_move(), Player::One);
+    apply_all(&mut state, &[Action::Done]);
+    assert_eq!(state.phase(), Phase::LastChance);
+    assert_eq!(state.to_move(), Player::Two);
+    assert!(!state.legal_actions().contains(&Action::Pull));
+    assert!(state.legal_actions().contains(&Action::Done));
+    assert_eq!(state.bag().len(), 7, "the last chance pulls nothing");
+    apply_all(&mut state, &[Action::Done]);
+    assert!(state.is_terminal());
+    assert!(state.legal_actions().is_empty());
+    assert_eq!(state.bag().len(), 7);
 }

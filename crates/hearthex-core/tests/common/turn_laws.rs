@@ -20,7 +20,7 @@ use hearthex_core::{
 };
 
 /// Law L12 allows this many turns: the bag holds 30 tokens and every turn pulls at least one.
-/// A game can be shorter, because a Yellow's pulls take tokens too.
+/// A game can be shorter, because a Yellow's and a Sky's pulls take tokens too.
 const MOST_TURNS: usize = 30;
 
 /// The bag and the extras as a game is set up (`RULES.md` §3). The checker counts from here.
@@ -56,12 +56,22 @@ pub struct GameReport {
     pub yellows_by_green: usize,
     /// Turns in which Yellows pulled two or more tokens (a Yellow chain).
     pub yellow_chain_turns: usize,
-    /// The most tokens pulled in one turn, the turn's own pull included.
+    /// The most tokens pulled in one turn, the turn's own pull included. A Sky pulls 3.
     pub most_pulls_in_turn: usize,
     /// The extras went into the bag during this game.
     pub extras_entered: bool,
     /// A Yellow's pull, not the turn's own, took the last token from the bag.
     pub ended_by_a_yellow_pull: bool,
+    /// `Fire(Sky)` taken right after placing a token.
+    pub fire_skys: usize,
+    /// Skys fired by a Green: the target was a solid Sky, or a hybrid whose Sky was chosen.
+    pub skys_by_green: usize,
+    /// `SkyPick` decisions where the three tokens in hand were of fewer than 3 different kinds.
+    pub sky_picks_with_repeats: usize,
+    /// Skys fired, by any route, with fewer than 3 tokens in the bag (the extras went in first),
+    /// and with exactly 3.
+    pub sky_fires_short_bag: usize,
+    pub sky_fires_exact_three: usize,
     /// `Fire(Navy)`, `Fire(Purple)` and `Fire(Green)` taken right after placing a token.
     pub fire_navys: usize,
     pub fire_purples: usize,
@@ -112,18 +122,44 @@ pub fn top_tokens(state: &GameState) -> TopTokens {
     })
 }
 
-/// Whether `action` pulls a token, worked out from the state before it: the turn's own `Pull`,
-/// a `Fire(Yellow)` right after placing, a Yellow chosen from a hybrid a Green targeted, or a
-/// Green targeting a solid Yellow (a solid token fires at once).
-fn is_pull(before: &GameState, action: Action) -> bool {
-    match (before.phase(), action) {
-        (Phase::TurnStart, Action::Pull) => true,
-        (Phase::AfterPlace | Phase::GreenAbility, Action::Fire(Color::Yellow)) => true,
-        (Phase::GreenTarget, Action::Space(target)) => {
-            top_of(before, target.index()).map(|token| token.kind())
-                == Some(TokenKind::solid(Color::Yellow))
+/// The pulls a turn can make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PullKind {
+    /// The turn's own `Pull`.
+    Turn,
+    /// A Yellow's pull of one token.
+    Yellow,
+    /// A Sky's pull of three.
+    Sky,
+}
+
+impl PullKind {
+    fn tokens(self) -> usize {
+        match self {
+            PullKind::Turn | PullKind::Yellow => 1,
+            PullKind::Sky => 3,
         }
-        _ => false,
+    }
+}
+
+/// The pull `action` makes, worked out from the state before it: the turn's own `Pull`, a
+/// `Fire(Yellow)` or `Fire(Sky)` right after placing, one chosen from a hybrid a Green targeted,
+/// or a Green targeting a solid Yellow or Sky (a solid token fires at once).
+fn pull_kind(before: &GameState, action: Action) -> Option<PullKind> {
+    match (before.phase(), action) {
+        (Phase::TurnStart, Action::Pull) => Some(PullKind::Turn),
+        (Phase::AfterPlace | Phase::GreenAbility, Action::Fire(Color::Yellow)) => {
+            Some(PullKind::Yellow)
+        }
+        (Phase::AfterPlace | Phase::GreenAbility, Action::Fire(Color::Sky)) => Some(PullKind::Sky),
+        (Phase::GreenTarget, Action::Space(target)) => {
+            match top_of(before, target.index()).map(|token| token.kind()) {
+                Some(kind) if kind == TokenKind::solid(Color::Yellow) => Some(PullKind::Yellow),
+                Some(kind) if kind == TokenKind::solid(Color::Sky) => Some(PullKind::Sky),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -135,12 +171,6 @@ pub fn check_state(state: &GameState) {
     check_l13_score_is_the_sum(state);
     check_tokens_in_hand_and_extras(state);
     check_ability_offers(state);
-}
-
-/// Sky has no ability yet. The Sky pull request deletes this function and every use of it. It is
-/// written out here on purpose, apart from the engine's own list.
-fn available(color: Color) -> bool {
-    color != Color::Sky
 }
 
 fn top_of(state: &GameState, space: usize) -> Option<TokenId> {
@@ -169,15 +199,13 @@ fn navy_sources(state: &GameState, navy_space: usize, skip: Option<TokenId>) -> 
         .collect()
 }
 
-/// The occupied spaces touching the Green on `green_space` whose top token is unfired and has an
-/// ability that exists.
+/// The occupied spaces touching the Green on `green_space` whose top token is unfired.
 fn green_targets(state: &GameState, green_space: usize) -> Vec<usize> {
     occupied_touching(state, green_space)
         .into_iter()
         .filter(|&space| {
             let token = top_of(state, space).expect("an occupied space has a top token");
             !state.fired_this_turn().contains(&token)
-                && token.kind().colors().iter().any(|&c| available(c))
         })
         .collect()
 }
@@ -197,14 +225,13 @@ fn has_target(state: &GameState, token: TokenId, color: Color) -> bool {
         Color::Navy => !navy_sources(state, space, None).is_empty(),
         Color::Purple => occupied_count(state) >= 2,
         Color::Green => !green_targets(state, space).is_empty(),
-        Color::Yellow => true,
-        Color::Sky => false,
+        Color::Yellow | Color::Sky => true,
     }
 }
 
 /// What every ability phase offers, worked out here from the board alone (`RULES.md` §5, §5.3,
 /// R-17 to R-20, R-30). `AfterPlace` offers `Fire` for exactly the colors of the token that are
-/// available, unfired and have something to act on. Sources, destinations and targets follow
+/// unfired and have something to act on. Sources, destinations and targets follow
 /// each ability's rule. `NavySecondSource` needs the token the first move took, which only
 /// [`GameChecker`] knows, so it is checked there.
 fn check_ability_offers(state: &GameState) {
@@ -240,7 +267,6 @@ fn check_ability_offers(state: &GameState) {
             expected.extend(
                 colors
                     .into_iter()
-                    .filter(|&color| available(color))
                     .filter(|_| !state.fired_this_turn().contains(&token))
                     .filter(|&color| has_target(state, token, color))
                     .map(Action::Fire),
@@ -320,13 +346,21 @@ fn check_ability_offers(state: &GameState) {
             let token = state.firing().expect("a hybrid is being fired");
             let mut colors: Vec<Color> = token.kind().colors().to_vec();
             colors.sort();
-            let expected: Vec<Action> = colors
-                .into_iter()
-                .filter(|&color| available(color))
-                .map(Action::Fire)
-                .collect();
+            let expected: Vec<Action> = colors.into_iter().map(Action::Fire).collect();
             assert!(!expected.is_empty(), "a hybrid with no ability was fired");
             assert_eq!(legal, expected, "the hybrid's abilities are wrong");
+        }
+        Phase::SkyPick => {
+            // One choice for each different kind among the three tokens in hand, in numbering
+            // order.
+            let mut kinds: Vec<TokenKind> = state.held().iter().map(|t| t.kind()).collect();
+            kinds.sort_by_key(|kind| kind.index());
+            kinds.dedup();
+            let expected: Vec<Action> = kinds.into_iter().map(Action::PickToken).collect();
+            assert_eq!(
+                legal, expected,
+                "the Sky offers one pick for each different kind in hand"
+            );
         }
         _ => {}
     }
@@ -418,14 +452,20 @@ pub fn check_l13_score_is_the_sum(state: &GameState) {
 }
 
 /// L1 mid-turn, for what a single state can show: a token is in hand exactly while it waits to
-/// be placed (the turn's pull or a Yellow's pull), and the extras are either all there or all
+/// be placed (the turn's pull, a Yellow's pull, or the token a Sky kept), 3 are in hand while a
+/// Sky's pick is to be made, and the extras are either all there or all
 /// moved into the bag, which only happens once the end has been triggered. Where the extras
 /// should be, and when the end should trigger, is judged by [`GameChecker`], which counts.
 fn check_tokens_in_hand_and_extras(state: &GameState) {
     let in_hand = state.held().len();
+    let expected_in_hand = match state.phase() {
+        Phase::Place => 1,
+        Phase::SkyPick => 3,
+        _ => 0,
+    };
     assert_eq!(
         in_hand,
-        usize::from(state.phase() == Phase::Place),
+        expected_in_hand,
         "L1: {in_hand} tokens are in hand in phase {:?}",
         state.phase()
     );
@@ -451,7 +491,8 @@ pub struct GameChecker {
     /// every pull, apart from the engine, and compared with the engine after every action.
     bag_and_extras: Option<(usize, usize)>,
     extras_entered: bool,
-    /// The checker's own view of the end: a pull has emptied the bag.
+    /// The checker's own view of the end: a pull has emptied the bag, or a Sky has brought the
+    /// extras into a bag of fewer than 3.
     bag_emptied: bool,
     /// The turn in which the end was first triggered.
     trigger_turn: Option<usize>,
@@ -469,6 +510,14 @@ pub struct GameChecker {
     scored_after_red_move: usize,
     /// The tokens fired this turn, kept here so L9 does not rely on the engine's own list.
     fired: Vec<TokenId>,
+    fire_skys: usize,
+    skys_by_green: usize,
+    sky_picks_with_repeats: usize,
+    sky_fires_short_bag: usize,
+    sky_fires_exact_three: usize,
+    /// A Sky has picked its token and the token is still to be placed. That placing goes straight
+    /// to scoring.
+    sky_placing: bool,
     fire_navys: usize,
     fire_purples: usize,
     fire_greens: usize,
@@ -492,8 +541,9 @@ impl GameChecker {
         let mover = before.to_move();
         self.check_l6_board_changes(before, action, after);
         self.check_abilities(before, action, after);
-        let pulls = is_pull(before, action);
-        self.check_pulls(before, action, after, pulls);
+        let pull = pull_kind(before, action);
+        self.check_pulls(before, action, after, pull);
+        self.check_sky_steps(before, action, after);
         if after.phase() == Phase::NavySecondSource {
             self.check_navy_second_offers(after);
         }
@@ -518,14 +568,16 @@ impl GameChecker {
                 self.turns
             );
         }
-        if pulls {
-            self.pulls_this_turn += 1;
+        if let Some(kind) = pull {
+            self.pulls_this_turn += kind.tokens();
             self.most_pulls_in_turn = self.most_pulls_in_turn.max(self.pulls_this_turn);
-            if action != Action::Pull {
+            if kind == PullKind::Yellow {
                 self.yellow_pulls_this_turn += 1;
                 if self.yellow_pulls_this_turn == 2 {
                     self.yellow_chain_turns += 1;
                 }
+            }
+            if kind != PullKind::Turn {
                 // A Green chain stops where a pull starts: the pulled token begins a new one.
                 self.green_links = 0;
             }
@@ -570,10 +622,12 @@ impl GameChecker {
         if !before.end_triggered() && after.end_triggered() {
             assert!(self.trigger.is_none());
             self.trigger_turn = Some(self.turns);
-            self.trigger = Some(match (after.bag().is_empty(), after.deck().is_empty()) {
+            // The checker's own count says whether the bag did it: the bag was emptied, or a Sky
+            // brought the extras into a bag of fewer than 3, which leaves the bag not empty.
+            self.trigger = Some(match (self.bag_emptied, after.deck().is_empty()) {
                 (true, false) => Trigger::Bag,
                 (false, true) => Trigger::Deck,
-                other => panic!("the end triggered but (bag empty, deck empty) is {other:?}"),
+                other => panic!("the end triggered but (bag trigger, deck empty) is {other:?}"),
             });
         }
 
@@ -690,7 +744,7 @@ impl GameChecker {
                     Color::Purple => self.fire_purples += 1,
                     Color::Green => self.fire_greens += 1,
                     Color::Yellow => self.fire_yellows += 1,
-                    Color::Sky => panic!("{color:?} was fired, but it has no ability yet"),
+                    Color::Sky => self.fire_skys += 1,
                 }
             }
             (Phase::GreenTarget, Action::Space(target)) => {
@@ -712,6 +766,9 @@ impl GameChecker {
                 if token.kind() == TokenKind::solid(Color::Yellow) {
                     self.yellows_by_green += 1;
                 }
+                if token.kind() == TokenKind::solid(Color::Sky) {
+                    self.skys_by_green += 1;
+                }
                 self.green_links += 1;
                 self.longest_green_chain = self.longest_green_chain.max(self.green_links);
                 if self.green_links == 2 {
@@ -725,6 +782,9 @@ impl GameChecker {
                 self.hybrid_choices += 1;
                 if color == Color::Yellow {
                     self.yellows_by_green += 1;
+                }
+                if color == Color::Sky {
+                    self.skys_by_green += 1;
                 }
                 if after.phase() == Phase::Score {
                     self.green_fires_with_nothing += 1;
@@ -789,10 +849,19 @@ impl GameChecker {
         }
     }
 
-    /// The pull bookkeeping. The checker counts the bag and the extras itself: a pull while the
-    /// bag is empty moves all the extras in first (R-32), and a pull that takes the last token
-    /// from the bag triggers the end (R-23). The engine must agree after every action.
-    fn check_pulls(&mut self, before: &GameState, action: Action, after: &GameState, pulls: bool) {
+    /// The pull bookkeeping. The checker counts the bag and the extras itself. A pull of one
+    /// token while the bag is empty moves all the extras in first (R-32), and a pull that takes
+    /// the last token from the bag triggers the end (R-23). A Sky pulls 3, and if the bag holds
+    /// fewer than 3 the extras go in first, which triggers the end by itself (R-29). A Sky that
+    /// takes exactly the last 3 triggers it too. When the Sky's pick is made, 2 tokens go back in
+    /// the bag. The engine must agree after every action.
+    fn check_pulls(
+        &mut self,
+        before: &GameState,
+        action: Action,
+        after: &GameState,
+        pull: Option<PullKind>,
+    ) {
         let (mut bag, mut extras) = *self.bag_and_extras.get_or_insert_with(|| {
             assert_eq!(
                 before.bag().len(),
@@ -803,35 +872,99 @@ impl GameChecker {
             (BAG_AT_SETUP, EXTRAS_AT_SETUP)
         });
 
-        if pulls {
-            let from = if bag == 0 {
-                before.extras()
+        if let Some(kind) = pull {
+            let wanted = kind.tokens();
+            let needs_extras = bag < wanted;
+            let from: Vec<TokenId> = if needs_extras {
+                before
+                    .bag()
+                    .iter()
+                    .chain(before.extras())
+                    .copied()
+                    .collect()
             } else {
-                before.bag()
+                before.bag().to_vec()
             };
-            if bag == 0 {
-                assert!(extras > 0, "a pull found no token anywhere");
-                bag = extras;
+            if kind == PullKind::Sky {
+                if bag < wanted {
+                    self.sky_fires_short_bag += 1;
+                } else if bag == wanted {
+                    self.sky_fires_exact_three += 1;
+                }
+            }
+            if needs_extras {
+                assert!(
+                    extras > 0 && bag + extras >= wanted,
+                    "a pull of {wanted} found fewer than {wanted} tokens anywhere"
+                );
+                bag += extras;
                 extras = 0;
                 self.extras_entered = true;
+                // A Sky that needed the extras triggered the end by bringing them in, though the
+                // bag is not empty. (A one-token pull that needed them found the bag already
+                // empty, and the end was triggered then.)
+                self.bag_emptied = true;
             }
-            bag -= 1;
+            bag -= wanted;
             if bag == 0 {
                 self.bag_emptied = true;
-                self.ended_by_a_yellow_pull |= action != Action::Pull;
+                self.ended_by_a_yellow_pull |= kind == PullKind::Yellow;
             }
-            // The pulled token is the one in hand, taken from where the checker says it was.
+            // The pulled tokens are the ones in hand, taken from where the checker says they were.
             assert!(before.held().is_empty(), "a pull while a token is in hand");
             assert_eq!(
                 after.held().len(),
-                1,
-                "a pull puts exactly one token in hand"
+                wanted,
+                "a pull of {wanted} puts exactly {wanted} in hand"
             );
-            assert!(
-                from.contains(&after.held()[0]),
-                "the pulled token did not come from the bag (or the extras, if the bag was empty)"
+            for (i, token) in after.held().iter().enumerate() {
+                assert!(
+                    from.contains(token),
+                    "the pulled token did not come from the bag (or the extras, if the bag \
+                     could not supply the pull)"
+                );
+                assert!(
+                    !after.held()[..i].contains(token),
+                    "the same token was pulled twice"
+                );
+            }
+            let expected_phase = if kind == PullKind::Sky {
+                Phase::SkyPick
+            } else {
+                Phase::Place
+            };
+            assert_eq!(
+                after.phase(),
+                expected_phase,
+                "the pulled tokens must be dealt with"
             );
-            assert_eq!(after.phase(), Phase::Place, "a pulled token must be placed");
+        } else if let (Phase::SkyPick, Action::PickToken(kind)) = (before.phase(), action) {
+            // The two tokens that are not kept go back in the bag.
+            bag += 2;
+            assert_eq!(before.held().len(), 3);
+            let kept = before
+                .held()
+                .iter()
+                .copied()
+                .filter(|token| token.kind() == kind)
+                .min()
+                .expect("a pick names a kind in hand");
+            assert_eq!(
+                after.held(),
+                [kept],
+                "the kept token is the lowest id of the picked kind"
+            );
+            let mut expected_bag = before.bag().to_vec();
+            expected_bag.extend(before.held().iter().copied().filter(|&t| t != kept));
+            expected_bag.sort();
+            let mut bag_now = after.bag().to_vec();
+            bag_now.sort();
+            assert_eq!(
+                bag_now, expected_bag,
+                "the other two did not go back in the bag"
+            );
+            assert_eq!(after.extras(), before.extras(), "a pick touches the extras");
+            assert_eq!(after.phase(), Phase::Place);
         } else {
             assert_ne!(
                 after.phase(),
@@ -860,9 +993,43 @@ impl GameChecker {
             "the end trigger does not match the pulls counted, the deck and the phase"
         );
         if self.bag_emptied && !before.end_triggered() {
-            // The pull that emptied the bag triggered the end in the same step.
+            // The pull that triggered the end did it in the same step.
             assert!(after.end_triggered());
-            assert!(pulls, "the bag was emptied without a pull");
+            assert!(pull.is_some(), "the bag triggered the end without a pull");
+        }
+    }
+
+    /// The Sky's own steps: how many different kinds are in hand when the pick comes, and that the
+    /// placing that follows the pick goes straight to scoring without fire on offer or any token
+    /// marked fired (R-16). The fired list itself is checked against `self.fired` for every step.
+    fn check_sky_steps(&mut self, before: &GameState, action: Action, after: &GameState) {
+        if after.phase() == Phase::SkyPick {
+            let mut kinds: Vec<TokenKind> = after.held().iter().map(|t| t.kind()).collect();
+            kinds.sort_by_key(|kind| kind.index());
+            kinds.dedup();
+            if kinds.len() < 3 {
+                self.sky_picks_with_repeats += 1;
+            }
+        }
+        match (before.phase(), action) {
+            (Phase::SkyPick, Action::PickToken(_)) => self.sky_placing = true,
+            (Phase::Place, Action::Space(_)) if self.sky_placing => {
+                self.sky_placing = false;
+                assert_eq!(
+                    after.phase(),
+                    Phase::Score,
+                    "the token a Sky kept must go straight to scoring"
+                );
+                assert_eq!(
+                    after.firing(),
+                    None,
+                    "the token a Sky kept is on offer to fire"
+                );
+            }
+            (Phase::Place, Action::Space(_)) => {
+                assert_eq!(after.phase(), Phase::AfterPlace, "a placed token may fire");
+            }
+            _ => {}
         }
     }
 
@@ -913,6 +1080,11 @@ impl GameChecker {
             fire_reds: self.fire_reds,
             red_onto_firing: self.red_onto_firing,
             scored_after_red_move: self.scored_after_red_move,
+            fire_skys: self.fire_skys,
+            skys_by_green: self.skys_by_green,
+            sky_picks_with_repeats: self.sky_picks_with_repeats,
+            sky_fires_short_bag: self.sky_fires_short_bag,
+            sky_fires_exact_three: self.sky_fires_exact_three,
             fire_navys: self.fire_navys,
             fire_purples: self.fire_purples,
             fire_greens: self.fire_greens,

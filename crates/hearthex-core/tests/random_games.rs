@@ -1,11 +1,11 @@
 //! Whole games played at random from setup to the final scores, with every law checked after
 //! every action: L1 to L7 and L9 to L15, plus a replica that replays each action (L16).
 //!
-//! Abilities exist for Yellow, Red, Navy, Purple and Green so far, so L6, L7 and L9 are checked for
-//! their moves, swaps, pulls and target choices and for the one-fire-per-token bookkeeping. A Yellow
-//! pulls mid-turn, so L1 is checked with a token in hand and with the extras moved into the bag,
-//! and the checker counts where the extras are and when the end should trigger. L8 is about the
-//! coin, which does not exist yet. L17 and L18 are about `observation`, which does not exist yet.
+//! Abilities exist for all six colors, so L6, L7 and L9 are checked for their moves, swaps, pulls
+//! and target choices and for the one-fire-per-token bookkeeping. A Yellow pulls one token
+//! mid-turn and a Sky pulls three and returns two, so L1 is checked with 1 or 3 tokens in hand and
+//! with the extras moved into the bag, and the checker counts where the extras are and when the
+//! end should trigger. L8 is about the coin, which does not exist yet. L17 and L18 are about `observation`, which does not exist yet.
 
 mod common;
 #[path = "common/lcg.rs"]
@@ -24,8 +24,8 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use turn_laws::{check_state, GameChecker, GameReport, Trigger};
 
 /// The games to play. It was 2,000 until the Yellow ability: a Green can now target a Yellow, so
-/// fewer Green chains dead-end, and the check below that some Green fires do nothing (100 or more)
-/// needs more games to be sure of seeing that many (115 in these 3,000, 70 in 2,000).
+/// fewer Green chains dead-end, and the check below that some Green fires do nothing needed more
+/// games to be sure of seeing enough of them. The Sky ability made those rarer still (see below).
 const GAMES: u64 = 3_000;
 
 /// Play one game from `seed` with every law checked after every action.
@@ -69,6 +69,8 @@ fn random_games_obey_every_law_after_every_action() {
     let mut games_shorter_than_30 = 0;
     let (mut most_pulls_in_turn, mut games_with_extras_in_the_bag) = (0, 0);
     let mut games_ended_by_a_yellow_pull = 0;
+    let (mut fire_skys, mut skys_by_green, mut sky_picks_with_repeats) = (0, 0, 0);
+    let (mut sky_fires_short_bag, mut sky_fires_exact_three) = (0, 0);
 
     for seed in 0..GAMES {
         // A failure names the seed, so it can be replayed on its own.
@@ -79,6 +81,11 @@ fn random_games_obey_every_law_after_every_action() {
             });
         actions += report.actions;
         fire_yellows += report.fire_yellows;
+        fire_skys += report.fire_skys;
+        skys_by_green += report.skys_by_green;
+        sky_picks_with_repeats += report.sky_picks_with_repeats;
+        sky_fires_short_bag += report.sky_fires_short_bag;
+        sky_fires_exact_three += report.sky_fires_exact_three;
         yellows_by_green += report.yellows_by_green;
         yellow_chain_turns += report.yellow_chain_turns;
         most_pulls_in_turn = most_pulls_in_turn.max(report.most_pulls_in_turn);
@@ -123,8 +130,12 @@ fn random_games_obey_every_law_after_every_action() {
          wins: One {one_wins}, Two {two_wins}, shared {shared}\n\
          turns per game: {fewest_turns} to {most_turns}\n\
          Fire(Yellow) after placing: {fire_yellows}, Yellows fired by a Green: {yellows_by_green}\n\
-         turns with 2 or more Yellow pulls: {yellow_chain_turns}, most pulls in one turn: \
-         {most_pulls_in_turn}\n\
+         turns with 2 or more Yellow pulls: {yellow_chain_turns}, most tokens pulled in one \
+         turn: {most_pulls_in_turn}\n\
+         Fire(Sky) after placing: {fire_skys}, Skys fired by a Green: {skys_by_green}\n\
+         Sky picks with fewer than 3 different kinds: {sky_picks_with_repeats}\n\
+         Sky fires with fewer than 3 in the bag: {sky_fires_short_bag}, with exactly 3: \
+         {sky_fires_exact_three}\n\
          games shorter than 30 turns: {games_shorter_than_30}\n\
          games where the extras entered the bag: {games_with_extras_in_the_bag}, games ended by \
          a Yellow's pull: {games_ended_by_a_yellow_pull}\n\
@@ -174,8 +185,11 @@ fn random_games_obey_every_law_after_every_action() {
         hybrid_choices >= 100,
         "only {hybrid_choices} hybrid ability choices"
     );
+    // Measured over these 3,000 games: 40 Green fires did nothing. It was 115 before the Sky
+    // ability: a Green can now fire a Sky too, which always has something to do, and Skys take
+    // tokens from the bag, so fewer Green chains dead-end. The floor is about 80% of 40.
     assert!(
-        green_fires_with_nothing >= 100,
+        green_fires_with_nothing >= 32,
         "only {green_fires_with_nothing} Green fires did nothing"
     );
     assert!(
@@ -191,18 +205,42 @@ fn random_games_obey_every_law_after_every_action() {
         "only {yellows_by_green} Yellows fired by a Green"
     );
     assert!(
+        fire_skys >= 3_000,
+        "only {fire_skys} Fire(Sky) actions after placing"
+    );
+    assert!(
+        skys_by_green >= 300,
+        "only {skys_by_green} Skys fired by a Green"
+    );
+    assert!(
+        sky_picks_with_repeats >= 100,
+        "only {sky_picks_with_repeats} Sky picks with fewer than 3 different kinds"
+    );
+    assert!(
         games_shorter_than_30 > 0,
         "every game lasted 30 turns, so no Yellow ever shortened one"
     );
-    // Measured over these 3,000 games: the extras entered the bag in 329, and a Yellow's pull
-    // took the last token in 358. The floors are about 80% of those.
+    // Measured over these 3,000 games: the extras entered the bag in 1,008 (329 before the Sky
+    // ability, when only a Yellow could bring them in, and the floor of 260 is that old one), and a
+    // Yellow's pull took the last token in 250 (358 before the Sky ability: a Sky or the turn's own
+    // pull now takes it first more often). The floor for the second is about 80% of 250.
     assert!(
         games_with_extras_in_the_bag >= 260,
         "the extras entered the bag in only {games_with_extras_in_the_bag} games"
     );
     assert!(
-        games_ended_by_a_yellow_pull >= 280,
+        games_ended_by_a_yellow_pull >= 200,
         "a Yellow's pull took the last token in only {games_ended_by_a_yellow_pull} games"
+    );
+    // Measured over these 3,000 games: 783 Skys fired with fewer than 3 tokens in the bag, so the
+    // extras went in first (R-29), and 310 fired with exactly 3. The floors are about 80% of those.
+    assert!(
+        sky_fires_short_bag >= 620,
+        "only {sky_fires_short_bag} Skys were fired with fewer than 3 in the bag"
+    );
+    assert!(
+        sky_fires_exact_three >= 245,
+        "only {sky_fires_exact_three} Skys were fired with exactly 3 in the bag"
     );
     assert!(by_bag > 0, "no game ended by emptying the bag");
     // The other trigger, drawing the last goal card, is asserted only in `tests/turn_rules.rs`,
