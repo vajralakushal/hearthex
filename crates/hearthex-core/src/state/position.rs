@@ -12,6 +12,20 @@
 //! assert_eq!(state.phase(), Phase::Score);
 //! ```
 //!
+//! A position can also start in [`Phase::Place`] with a pulled token in hand, for tests of what
+//! happens after placing it:
+//!
+//! ```
+//! use hearthex_core::{Color, Phase, Position, TokenKind};
+//!
+//! let state = Position::new()
+//!     .phase(Phase::Place)
+//!     .held(TokenKind::solid(Color::Red))
+//!     .build()
+//!     .unwrap();
+//! assert_eq!(state.held()[0].kind(), TokenKind::solid(Color::Red));
+//! ```
+//!
 //! The builder names tokens by kind and assigns real [`TokenId`]s itself, lowest id first.
 //! A position it builds always obeys laws L1 to L4, or `build` returns the reason it cannot.
 
@@ -36,6 +50,7 @@ use std::collections::VecDeque;
 /// | Deck | every card not in a hand or scored pile, in id order |
 /// | Extras | one solid token of each color that has one left |
 /// | Bag | every token not on the board or in the extras |
+/// | Held token | none |
 /// | Coins | all of them, as at setup |
 /// | Player to move, phase | Player One, [`Phase::TurnStart`] |
 /// | Seed | 0 |
@@ -49,6 +64,7 @@ pub struct Position {
     deck_top: Vec<CardId>,
     bag: Option<Vec<TokenKind>>,
     extras: Option<Vec<TokenKind>>,
+    held: Option<TokenKind>,
     coins: [usize; PLAYER_COUNT],
     to_move: Player,
     phase: Phase,
@@ -72,8 +88,12 @@ pub enum PositionError {
     TokensLeftOver(usize),
     /// A player cannot hold more coins than they start with.
     TooManyCoins { player: Player, coins: usize },
-    /// Only `TurnStart`, `Score` and `LastChance` can be built.
+    /// Only `TurnStart`, `Place`, `Score` and `LastChance` can be built.
     UnsupportedPhase(Phase),
+    /// `Place` was asked for, but no token is in hand to place.
+    NoHeldToken,
+    /// A token in hand was given, but the phase is not `Place`.
+    HeldTokenOutsidePlace,
     /// `TurnStart` was asked for, but the bag or the deck is empty. The end of the game would
     /// already have been triggered, so no new turn could start.
     NewTurnAfterEnd,
@@ -84,6 +104,7 @@ struct Tokens {
     board: [Stack; SPACE_COUNT],
     bag: Vec<TokenId>,
     extras: Vec<TokenId>,
+    held: Vec<TokenId>,
 }
 
 impl Default for Position {
@@ -101,6 +122,7 @@ impl Position {
             deck_top: Vec::new(),
             bag: None,
             extras: None,
+            held: None,
             coins: [components().coins_per_player; PLAYER_COUNT],
             to_move: Player::One,
             phase: Phase::TurnStart,
@@ -158,6 +180,12 @@ impl Position {
         self
     }
 
+    /// The token pulled and waiting to be placed. Needed for `Phase::Place`, and only allowed there.
+    pub fn held(mut self, kind: TokenKind) -> Position {
+        self.held = Some(kind);
+        self
+    }
+
     /// Seeds the random number generator, so the same position and seed pull the same tokens.
     pub fn seed(mut self, seed: u64) -> Position {
         self.seed = seed;
@@ -168,9 +196,14 @@ impl Position {
         let components = components();
         if !matches!(
             self.phase,
-            Phase::TurnStart | Phase::Score | Phase::LastChance
+            Phase::TurnStart | Phase::Place | Phase::Score | Phase::LastChance
         ) {
             return Err(PositionError::UnsupportedPhase(self.phase));
+        }
+        match (self.phase, self.held) {
+            (Phase::Place, None) => return Err(PositionError::NoHeldToken),
+            (Phase::Place, Some(_)) | (_, None) => {}
+            (_, Some(_)) => return Err(PositionError::HeldTokenOutsidePlace),
         }
         for player in Player::ALL {
             let coins = self.coins[player.index()];
@@ -187,7 +220,12 @@ impl Position {
         }
 
         let deck = self.full_deck()?;
-        let Tokens { board, bag, extras } = self.assign_tokens()?;
+        let Tokens {
+            board,
+            bag,
+            extras,
+            held,
+        } = self.assign_tokens()?;
 
         let end_triggered = self.phase == Phase::LastChance || bag.is_empty() || deck.is_empty();
         if self.phase == Phase::TurnStart && end_triggered {
@@ -198,7 +236,7 @@ impl Position {
             board,
             bag,
             extras,
-            held: Vec::new(),
+            held,
             deck,
             hands: self.hands,
             scored: self.scored,
@@ -207,6 +245,9 @@ impl Position {
             first_player: Player::One,
             to_move: self.to_move,
             phase: self.phase,
+            fired: Vec::new(),
+            firing: None,
+            source: None,
             end_triggered,
             rng: seeded(self.seed),
         })
@@ -244,7 +285,8 @@ impl Position {
             .iter()
             .flatten()
             .chain(self.bag.iter().flatten())
-            .chain(self.extras.iter().flatten());
+            .chain(self.extras.iter().flatten())
+            .chain(&self.held);
         for kind in requested {
             wanted[kind.index()] += 1;
         }
@@ -271,6 +313,7 @@ impl Position {
                 stack.push(take(kind)).expect("the heights were checked");
             }
         }
+        let held: Vec<TokenId> = self.held.iter().map(&mut take).collect();
         let bag: Option<Vec<TokenId>> =
             self.bag.as_ref().map(|k| k.iter().map(&mut take).collect());
         let extras: Option<Vec<TokenId>> = self
@@ -299,6 +342,11 @@ impl Position {
                 rest
             }
         };
-        Ok(Tokens { board, bag, extras })
+        Ok(Tokens {
+            board,
+            bag,
+            extras,
+            held,
+        })
     }
 }

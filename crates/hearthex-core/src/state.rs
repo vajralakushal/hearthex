@@ -57,6 +57,12 @@ impl Stack {
         self.tokens.last().copied()
     }
 
+    /// Take the top token off. Only an ability that puts it straight back on another stack
+    /// calls this, so no token is ever lost (law L1).
+    fn pop(&mut self) -> Option<TokenId> {
+        self.tokens.pop()
+    }
+
     pub fn len(&self) -> usize {
         self.tokens.len()
     }
@@ -90,6 +96,14 @@ pub struct GameState {
     first_player: Player,
     to_move: Player,
     phase: Phase,
+    /// The tokens fired so far this turn, in order (R-14). Emptied when the turn passes.
+    fired: Vec<TokenId>,
+    /// The token whose ability is on offer or being used: the token just placed until a
+    /// `Fire` is chosen, then the token that fired. It stays this token even if another token
+    /// lands on it. `None` outside the part of a turn between placing and scoring.
+    firing: Option<TokenId>,
+    /// A Red's chosen source space, between choosing it and choosing where the token goes.
+    source: Option<SpaceId>,
     /// The last token was pulled or the last goal card was drawn (`RULES.md` §7, R-23). The
     /// player to move finishes their turn, then the opponent gets the last chance.
     end_triggered: bool,
@@ -165,6 +179,9 @@ impl GameState {
             first_player,
             to_move: first_player,
             phase: Phase::TurnStart,
+            fired: Vec::new(),
+            firing: None,
+            source: None,
             end_triggered: false,
             rng,
         }
@@ -225,6 +242,23 @@ impl GameState {
     /// Whether the end of the game has been triggered. Once true, it stays true.
     pub fn end_triggered(&self) -> bool {
         self.end_triggered
+    }
+
+    /// The tokens fired so far this turn, in order (R-14). Empty when a turn starts.
+    pub fn fired_this_turn(&self) -> &[TokenId] {
+        &self.fired
+    }
+
+    /// The token whose ability is on offer or being used. After placing it is the token just
+    /// placed. Once `Fire` is chosen it is the token that fired, even if a Red later covers it.
+    /// `None` before placing and from scoring on.
+    pub fn firing(&self) -> Option<TokenId> {
+        self.firing
+    }
+
+    /// The space whose top token a Red has chosen to move, while it waits for a destination.
+    pub fn source(&self) -> Option<SpaceId> {
+        self.source
     }
 
     /// The top token of every space. Covered tokens are left out, as scoring ignores them.

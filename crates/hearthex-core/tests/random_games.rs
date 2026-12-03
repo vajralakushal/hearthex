@@ -1,8 +1,9 @@
 //! Whole games played at random from setup to the final scores, with every law checked after
-//! every action: L1 to L5 and L10 to L15, plus a replica that replays each action (L16).
+//! every action: L1 to L7 and L9 to L15, plus a replica that replays each action (L16).
 //!
-//! L6 to L9 are about abilities and the coin, which do not exist yet. L17 and L18 are about
-//! `observation`, which does not exist yet.
+//! Abilities exist only for Red so far, so L6, L7 and L9 are checked for Red's moves and for the
+//! one-fire-per-token bookkeeping. L8 is about the coin, which does not exist yet. L17 and L18
+//! are about `observation`, which does not exist yet.
 
 mod common;
 #[path = "common/lcg.rs"]
@@ -52,11 +53,18 @@ fn random_games_obey_every_law_after_every_action() {
     let mut games_with_last_chance_scoring = 0;
     let (mut one_wins, mut two_wins, mut shared) = (0, 0, 0);
     let (mut fewest_turns, mut most_turns) = (usize::MAX, 0);
+    let (mut fire_reds, mut red_onto_firing) = (0, 0);
+    let mut games_scoring_after_a_red_move = 0;
 
     for seed in 0..GAMES {
         let (last, report) = checked_random_game(seed);
         actions += report.actions;
         score_cards += report.score_cards;
+        fire_reds += report.fire_reds;
+        red_onto_firing += report.red_onto_firing;
+        if report.scored_after_red_move > 0 {
+            games_scoring_after_a_red_move += 1;
+        }
         match report.trigger {
             Trigger::Bag => by_bag += 1,
             Trigger::Deck => by_deck += 1,
@@ -78,11 +86,22 @@ fn random_games_obey_every_law_after_every_action() {
          ended by the bag: {by_bag}, by the deck: {by_deck}\n\
          games with last-chance scoring: {games_with_last_chance_scoring}\n\
          wins: One {one_wins}, Two {two_wins}, shared {shared}\n\
-         turns per game: {fewest_turns} to {most_turns}"
+         turns per game: {fewest_turns} to {most_turns}\n\
+         Fire(Red): {fire_reds}, Red moves onto the firing token: {red_onto_firing}\n\
+         games that scored a card after a Red move: {games_scoring_after_a_red_move}"
     );
 
     // The run only means something if the games were varied.
     assert!(score_cards >= 1_000, "only {score_cards} cards were scored");
+    assert!(fire_reds >= 5_000, "only {fire_reds} Fire(Red) actions");
+    assert!(
+        red_onto_firing >= 100,
+        "only {red_onto_firing} Red moves landed on the firing token"
+    );
+    assert!(
+        games_scoring_after_a_red_move >= 100,
+        "only {games_scoring_after_a_red_move} games scored a card after a Red move"
+    );
     assert!(by_bag > 0, "no game ended by emptying the bag");
     // The other trigger, drawing the last goal card, is asserted only in `tests/turn_rules.rs`,
     // on built positions. It is not asserted here because it has never happened in these games,

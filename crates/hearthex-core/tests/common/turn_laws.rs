@@ -1,5 +1,6 @@
 //! Checkers for the laws that concern turns, scoring and the end of the game (`LAWS.md`):
-//! L5, L10, L11, L12, L13, L14 and L15. The conservation laws L1 to L4 are in `laws.rs`.
+//! L5, L6, L7, L9, L10, L11, L12, L13, L14 and L15. The conservation laws L1 to L4 are in
+//! `laws.rs`.
 //!
 //! [`check_state`] judges one state. [`GameChecker::check_step`] judges one action by comparing
 //! the state before and after, and keeps what it needs to remember between steps. A test calls
@@ -11,9 +12,10 @@
 //! Declared with `#[path = "common/turn_laws.rs"] mod turn_laws;`, next to
 //! `#[path = "common/naive_matcher.rs"] mod naive_matcher;`.
 
-use crate::naive_matcher::naive_match;
+use crate::naive_matcher::{naive_match, naive_touch};
 use hearthex_core::{
-    components, goal_card, Action, GameState, Phase, Player, SpaceId, TopTokens, SPACE_COUNT,
+    components, goal_card, Action, Color, GameState, Phase, Player, SpaceId, TokenId, TopTokens,
+    SPACE_COUNT,
 };
 
 /// Law L12 allows this many turns: the bag holds 30 tokens and every turn pulls at least one.
@@ -36,6 +38,35 @@ pub struct GameReport {
     pub score_cards: usize,
     pub last_chance_score_cards: usize,
     pub trigger: Trigger,
+    /// `Fire(Red)` actions taken.
+    pub fire_reds: usize,
+    /// Red moves that landed on the firing token.
+    pub red_onto_firing: usize,
+    /// `ScoreCard` actions on a turn in which a Red moved a token.
+    pub scored_after_red_move: usize,
+}
+
+/// The tokens on every space, bottom to top, read through the public accessors.
+fn board_of(state: &GameState) -> Vec<Vec<TokenId>> {
+    (0..SPACE_COUNT)
+        .map(|i| state.stack(SpaceId::new(i).unwrap()).tokens().to_vec())
+        .collect()
+}
+
+/// The space holding `token`, wherever it sits in the stack.
+fn space_of(state: &GameState, token: TokenId) -> usize {
+    board_of(state)
+        .iter()
+        .position(|stack| stack.contains(&token))
+        .unwrap_or_else(|| panic!("{token:?} is not on the board"))
+}
+
+/// The occupied spaces touching `space`, lowest first, found by the naive test.
+fn occupied_touching(state: &GameState, space: usize) -> Vec<usize> {
+    (0..SPACE_COUNT)
+        .filter(|&other| naive_touch(space, other))
+        .filter(|&other| !state.stack(SpaceId::new(other).unwrap()).is_empty())
+        .collect()
 }
 
 /// The top token of every space, read from the stacks. The checker builds this itself, apart
@@ -53,6 +84,63 @@ pub fn check_state(state: &GameState) {
     check_l11_legal_moves(state);
     check_l13_score_is_the_sum(state);
     check_end_trigger_matches_the_state(state);
+    check_red_offers(state);
+}
+
+/// What `Fire(Red)` and its two choices offer, worked out here from the board alone
+/// (`RULES.md` §5.3 and R-18): `Fire(Red)` only for a Red token with an occupied neighbour,
+/// sources only the occupied neighbours of the firing token, destinations every space but
+/// the source and the full stacks.
+fn check_red_offers(state: &GameState) {
+    let legal = state.legal_actions();
+    let offered_spaces: Vec<usize> = legal
+        .iter()
+        .filter_map(|a| match a {
+            Action::Space(space) => Some(space.index()),
+            _ => None,
+        })
+        .collect();
+    match state.phase() {
+        Phase::AfterPlace => {
+            let token = state.firing().expect("after placing, a token may fire");
+            let can_fire_red = token.kind().colors().contains(&Color::Red)
+                && !state.fired_this_turn().contains(&token)
+                && !occupied_touching(state, space_of(state, token)).is_empty();
+            let fires: Vec<Action> = legal
+                .iter()
+                .copied()
+                .filter(|a| matches!(a, Action::Fire(_)))
+                .collect();
+            let expected = if can_fire_red {
+                vec![Action::Fire(Color::Red)]
+            } else {
+                vec![]
+            };
+            assert_eq!(fires, expected, "Fire is offered wrongly for {token:?}");
+        }
+        Phase::RedSource => {
+            let token = state.firing().expect("a Red is firing");
+            assert_eq!(
+                offered_spaces,
+                occupied_touching(state, space_of(state, token)),
+                "the Red sources are not the occupied neighbours"
+            );
+            assert_eq!(legal.len(), offered_spaces.len(), "only spaces are offered");
+        }
+        Phase::RedDestination => {
+            let source = state.source().expect("a source was chosen").index();
+            let expected: Vec<usize> = (0..SPACE_COUNT)
+                .filter(|&i| i != source)
+                .filter(|&i| state.stack(SpaceId::new(i).unwrap()).len() < 3)
+                .collect();
+            assert_eq!(
+                offered_spaces, expected,
+                "the Red destinations are not every space but the source and full stacks"
+            );
+            assert_eq!(legal.len(), offered_spaces.len(), "only spaces are offered");
+        }
+        _ => {}
+    }
 }
 
 /// L5: no stack above 3.
@@ -167,6 +255,12 @@ pub struct GameChecker {
     score_cards: usize,
     last_chance_score_cards: usize,
     trigger: Option<Trigger>,
+    fire_reds: usize,
+    red_onto_firing: usize,
+    red_moved_this_turn: bool,
+    scored_after_red_move: usize,
+    /// The tokens fired this turn, kept here so L9 does not rely on the engine's own list.
+    fired: Vec<TokenId>,
 }
 
 impl GameChecker {
@@ -174,6 +268,8 @@ impl GameChecker {
     pub fn check_step(&mut self, before: &GameState, action: Action, after: &GameState) {
         self.actions += 1;
         let mover = before.to_move();
+        self.check_l6_board_changes(before, action, after);
+        self.check_abilities(before, action);
 
         // L12: every turn starts with a pull that takes a token, and the game is short.
         if before.phase() == Phase::TurnStart {
@@ -204,6 +300,10 @@ impl GameChecker {
                 self.pulls_this_turn >= 1,
                 "L12: a turn ended without pulling a token"
             );
+
+            // The fired list is cleared when the turn passes.
+            self.fired.clear();
+            self.red_moved_this_turn = false;
 
             // L10: right after REFRESH the player holds a full hand, or the deck is empty.
             let hand = after.hand(mover).len();
@@ -240,6 +340,9 @@ impl GameChecker {
         // matcher sees it. The card moves from the hand to the pile, and the tokens stay.
         if let Action::ScoreCard(card) = action {
             self.score_cards += 1;
+            if self.red_moved_this_turn {
+                self.scored_after_red_move += 1;
+            }
             if before.phase() == Phase::LastChance {
                 self.last_chance_score_cards += 1;
             }
@@ -266,6 +369,13 @@ impl GameChecker {
             assert_eq!(after.scored(Player::Two), before.scored(Player::Two));
         }
 
+        // L9: the engine's list of fired tokens is the one the checker kept, with no repeats.
+        assert_eq!(
+            after.fired_this_turn(),
+            self.fired,
+            "L9: the fired list does not match the Fire actions of this turn"
+        );
+
         // L15: no score ever decreases.
         for player in Player::ALL {
             assert!(
@@ -274,6 +384,69 @@ impl GameChecker {
                 before.scores()[player.index()],
                 after.scores()[player.index()]
             );
+        }
+    }
+
+    /// L6: the only things an action does to the board are to place the held token on top of
+    /// a stack, and, in a Red's destination step, to move the top token of one stack onto the top
+    /// of another. The expected board is built from `before` alone.
+    fn check_l6_board_changes(&self, before: &GameState, action: Action, after: &GameState) {
+        let mut expected = board_of(before);
+        match (before.phase(), action) {
+            (Phase::Place, Action::Space(space)) => {
+                let held = *before.held().last().expect("a token is held when placing");
+                expected[space.index()].push(held);
+            }
+            (Phase::RedDestination, Action::Space(destination)) => {
+                let source = before.source().expect("a destination follows a source");
+                assert_ne!(source, destination, "L6: a token moved onto its own space");
+                let moved = expected[source.index()]
+                    .pop()
+                    .expect("L6: a token was taken from an empty space");
+                expected[destination.index()].push(moved);
+            }
+            _ => {}
+        }
+        assert_eq!(
+            board_of(after),
+            expected,
+            "L6: {action:?} in {:?} changed the board in a way no rule allows",
+            before.phase()
+        );
+    }
+
+    /// L7 and L9 for the step that fires or moves, plus the counts for the variety asserts.
+    fn check_abilities(&mut self, before: &GameState, action: Action) {
+        match (before.phase(), action) {
+            (Phase::AfterPlace, Action::Fire(color)) => {
+                let token = before.firing().expect("a token is being fired");
+                // L9: no token is fired twice in a turn.
+                assert!(
+                    !self.fired.contains(&token),
+                    "L9: {token:?} was fired twice in one turn"
+                );
+                self.fired.push(token);
+                if color == Color::Red {
+                    self.fire_reds += 1;
+                }
+            }
+            (Phase::RedDestination, Action::Space(destination)) => {
+                let token = before.firing().expect("a Red is firing");
+                let firing_space = space_of(before, token);
+                let source = before.source().expect("a source was chosen");
+                // L7: the token that moves was adjacent to the firing token when chosen.
+                assert!(
+                    naive_touch(firing_space, source.index()),
+                    "L7: a Red moved the token on space {}, which is not adjacent to its own \
+                     space {firing_space}",
+                    source.index()
+                );
+                self.red_moved_this_turn = true;
+                if destination.index() == firing_space {
+                    self.red_onto_firing += 1;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -291,6 +464,9 @@ impl GameChecker {
             score_cards: self.score_cards,
             last_chance_score_cards: self.last_chance_score_cards,
             trigger: self.trigger.expect("a game ends only after a trigger"),
+            fire_reds: self.fire_reds,
+            red_onto_firing: self.red_onto_firing,
+            scored_after_red_move: self.scored_after_red_move,
         }
     }
 }
