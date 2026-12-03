@@ -1,8 +1,16 @@
 use hearthex_core::{
-    board, find_match, goal_cards, lines, neighbours, triangles, CardId, Color, GoalCard, Shape,
-    SpaceId, TokenKind, TopTokens, SPACE_COUNT,
+    find_match, goal_cards, lines, neighbours, triangles, CardId, Color, GoalCard, Shape, SpaceId,
+    TokenKind, TopTokens, SPACE_COUNT,
 };
 use Color::{Green, Navy, Purple, Red, Sky, Yellow};
+
+#[path = "common/lcg.rs"]
+mod lcg;
+#[path = "common/naive_matcher.rs"]
+mod naive_matcher;
+
+use lcg::Lcg;
+use naive_matcher::{naive_has, naive_match, naive_step, naive_touch};
 
 fn empty() -> TopTokens {
     [None; SPACE_COUNT]
@@ -267,70 +275,7 @@ fn the_pattern_may_sit_anywhere_among_other_tokens() {
     assert_eq!(find_match(card(Shape::Triangle, [Navy; 3]), &tops), None);
 }
 
-// ---- Cross-check against a deliberately naive matcher ----------------------------------------
-
-/// The six steps to a touching hex, written out again here on purpose.
-const STEPS: [(i32, i32); 6] = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
-
-fn naive_position(index: usize) -> (i32, i32) {
-    let a = board().axial(SpaceId::new(index).unwrap());
-    (a.q, a.r)
-}
-
-fn naive_step(from: usize, to: usize) -> (i32, i32) {
-    let (f, t) = (naive_position(from), naive_position(to));
-    (t.0 - f.0, t.1 - f.1)
-}
-
-fn naive_touch(i: usize, j: usize) -> bool {
-    STEPS.contains(&naive_step(i, j))
-}
-
-fn naive_has(token: Option<TokenKind>, color: Color) -> bool {
-    token.is_some_and(|kind| kind.colors().contains(&color))
-}
-
-/// Tries every ordered triple of spaces: the card's `a`, `b`, `c` go on them in that order.
-/// A triple is dropped as soon as one of its colors is wrong, which only saves time.
-fn naive_match(card: &GoalCard, tops: &TopTokens) -> bool {
-    let [a, b, c] = card.colors;
-    for i in 0..SPACE_COUNT {
-        if !naive_has(tops[i], a) {
-            continue;
-        }
-        for j in 0..SPACE_COUNT {
-            if i == j || !naive_has(tops[j], b) {
-                continue;
-            }
-            for (k, &top) in tops.iter().enumerate() {
-                if k == i || k == j || !naive_has(top, c) {
-                    continue;
-                }
-                let shape_fits = match card.shape {
-                    Shape::Line => naive_touch(i, j) && naive_step(i, j) == naive_step(j, k),
-                    Shape::Triangle => naive_touch(i, j) && naive_touch(j, k) && naive_touch(i, k),
-                };
-                if shape_fits {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// A small deterministic generator (a linear congruential generator), so failures replay.
-struct Lcg(u64);
-
-impl Lcg {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) % n
-    }
-}
+// ---- Cross-check against the naive matcher in tests/common/naive_matcher.rs ----------------
 
 /// A board that is mostly two or three colors, so that matches are common enough to test.
 fn random_board(rng: &mut Lcg) -> TopTokens {

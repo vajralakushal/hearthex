@@ -1,8 +1,21 @@
 //! The state of a game, and how a game is set up (`RULES.md` §3).
+//!
+//! The turn itself lives in `turn`, the end-of-game results in `result`, and a builder for
+//! hand-made positions in `position`. They are child modules so they can reach the private
+//! fields below, which nothing outside this module can change directly.
+
+mod position;
+mod result;
+mod turn;
+
+pub use position::{Position, PositionError};
+pub use result::Outcome;
+pub use turn::IllegalAction;
 
 use crate::data::{board, components};
 use crate::fire_up::fire_up_cmp;
 use crate::ids::{CardId, Color, Player, SpaceId, CARD_COUNT, PLAYER_COUNT, SPACE_COUNT};
+use crate::matcher::TopTokens;
 use crate::phase::Phase;
 use crate::rng::{index_below, seeded, shuffle};
 use crate::token::TokenId;
@@ -77,6 +90,9 @@ pub struct GameState {
     first_player: Player,
     to_move: Player,
     phase: Phase,
+    /// The last token was pulled or the last goal card was drawn (`RULES.md` §7, R-23). The
+    /// player to move finishes their turn, then the opponent gets the last chance.
+    end_triggered: bool,
     rng: ChaCha8Rng,
 }
 
@@ -149,6 +165,7 @@ impl GameState {
             first_player,
             to_move: first_player,
             phase: Phase::TurnStart,
+            end_triggered: false,
             rng,
         }
     }
@@ -203,6 +220,16 @@ impl GameState {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    /// Whether the end of the game has been triggered. Once true, it stays true.
+    pub fn end_triggered(&self) -> bool {
+        self.end_triggered
+    }
+
+    /// The top token of every space. Covered tokens are left out, as scoring ignores them.
+    fn top_tokens(&self) -> TopTokens {
+        array::from_fn(|space| self.board[space].top().map(TokenId::kind))
     }
 }
 

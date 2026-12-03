@@ -1,0 +1,296 @@
+//! Checkers for the laws that concern turns, scoring and the end of the game (`LAWS.md`):
+//! L5, L10, L11, L12, L13, L14 and L15. The conservation laws L1 to L4 are in `laws.rs`.
+//!
+//! [`check_state`] judges one state. [`GameChecker::check_step`] judges one action by comparing
+//! the state before and after, and keeps what it needs to remember between steps. A test calls
+//! both after every action of a game.
+//!
+//! These read a `GameState` through its public accessors only. Law L14 uses the naive matcher
+//! and never `find_match`.
+//!
+//! Declared with `#[path = "common/turn_laws.rs"] mod turn_laws;`, next to
+//! `#[path = "common/naive_matcher.rs"] mod naive_matcher;`.
+
+use crate::naive_matcher::naive_match;
+use hearthex_core::{
+    components, goal_card, Action, GameState, Phase, Player, SpaceId, TopTokens, SPACE_COUNT,
+};
+
+/// Law L12 allows this many turns: the bag holds 30 tokens and every turn pulls at least one.
+const MOST_TURNS: usize = 30;
+
+/// Which end-of-game trigger fired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    /// The last token was pulled from the bag.
+    Bag,
+    /// The last goal card was drawn from the deck.
+    Deck,
+}
+
+/// What a checked game did, for the tests that want to know the games were varied.
+#[derive(Debug)]
+pub struct GameReport {
+    pub turns: usize,
+    pub actions: usize,
+    pub score_cards: usize,
+    pub last_chance_score_cards: usize,
+    pub trigger: Trigger,
+}
+
+/// The top token of every space, read from the stacks. The checker builds this itself, apart
+/// from the engine.
+pub fn top_tokens(state: &GameState) -> TopTokens {
+    std::array::from_fn(|i| {
+        let space = SpaceId::new(i).unwrap();
+        state.stack(space).top().map(|token| token.kind())
+    })
+}
+
+/// Checks that hold in every state: L5, L11, L13 and the end-trigger bookkeeping.
+pub fn check_state(state: &GameState) {
+    check_l5_stack_limit(state);
+    check_l11_legal_moves(state);
+    check_l13_score_is_the_sum(state);
+    check_end_trigger_matches_the_state(state);
+}
+
+/// L5: no stack above 3.
+pub fn check_l5_stack_limit(state: &GameState) {
+    for index in 0..SPACE_COUNT {
+        let height = state.stack(SpaceId::new(index).unwrap()).len();
+        assert!(
+            height <= 3,
+            "L5: space {index} holds {height} tokens, not 3 or fewer"
+        );
+    }
+}
+
+/// L11: every listed action is accepted, every other action is rejected and changes nothing,
+/// and the mask agrees with the list.
+pub fn check_l11_legal_moves(state: &GameState) {
+    let legal = state.legal_actions();
+    assert!(
+        legal.windows(2).all(|w| w[0].index() < w[1].index()),
+        "L11: legal_actions is not in ascending order: {legal:?}"
+    );
+    assert_eq!(
+        legal.is_empty(),
+        state.is_terminal(),
+        "L11: a game that is not over must have a legal action, and an over game none"
+    );
+    let mask = state.legal_mask();
+    for (index, &masked) in mask.iter().enumerate() {
+        let action = Action::from_index(index).unwrap();
+        assert_eq!(
+            masked,
+            legal.contains(&action),
+            "L11: legal_mask and legal_actions disagree about {action:?}"
+        );
+    }
+
+    // One clone takes every rejected action in turn. A rejected action must leave it as it was.
+    let mut probe = state.clone();
+    for index in 0..Action::COUNT {
+        let action = Action::from_index(index).unwrap();
+        if legal.contains(&action) {
+            let mut copy = state.clone();
+            assert!(
+                copy.apply(action).is_ok(),
+                "L11: listed action {action:?} was rejected in phase {:?}",
+                state.phase()
+            );
+        } else {
+            assert!(
+                probe.apply(action).is_err(),
+                "L11: unlisted action {action:?} was accepted in phase {:?}",
+                state.phase()
+            );
+        }
+    }
+    if &probe != state {
+        let culprit = (0..Action::COUNT)
+            .filter_map(Action::from_index)
+            .filter(|a| !legal.contains(a))
+            .find(|&action| {
+                let mut copy = state.clone();
+                let _ = copy.apply(action);
+                &copy != state
+            });
+        panic!("L11: a rejected action changed the state: {culprit:?}");
+    }
+}
+
+/// L13: each score equals the points on that player's scored cards plus their unspent coins.
+pub fn check_l13_score_is_the_sum(state: &GameState) {
+    let scores = state.scores();
+    for player in Player::ALL {
+        let card_points: usize = state
+            .scored(player)
+            .iter()
+            .map(|&card| usize::from(goal_card(card).points))
+            .sum();
+        let expected = card_points + state.coins(player);
+        assert_eq!(
+            scores[player.index()],
+            expected,
+            "L13: {player:?} scores {}, but cards and coins add up to {expected}",
+            scores[player.index()]
+        );
+    }
+}
+
+/// The end trigger is set exactly when the bag or the deck is empty (no ability puts tokens
+/// back yet, and no coin moves cards), and the extras are never touched.
+fn check_end_trigger_matches_the_state(state: &GameState) {
+    assert_eq!(
+        state.end_triggered(),
+        state.bag().is_empty()
+            || state.deck().is_empty()
+            || state.phase() == Phase::LastChance
+            || state.phase() == Phase::GameOver,
+        "the end trigger does not match the bag, the deck and the phase"
+    );
+    assert_eq!(
+        state.extras().len(),
+        6,
+        "the extras were used without any ability"
+    );
+}
+
+/// Remembers what a game has done so far, and checks each step against it.
+#[derive(Default)]
+pub struct GameChecker {
+    turns: usize,
+    pulls_this_turn: usize,
+    actions: usize,
+    score_cards: usize,
+    last_chance_score_cards: usize,
+    trigger: Option<Trigger>,
+}
+
+impl GameChecker {
+    /// Check `action`, which took the game from `before` to `after`.
+    pub fn check_step(&mut self, before: &GameState, action: Action, after: &GameState) {
+        self.actions += 1;
+        let mover = before.to_move();
+
+        // L12: every turn starts with a pull that takes a token, and the game is short.
+        if before.phase() == Phase::TurnStart {
+            self.turns += 1;
+            self.pulls_this_turn = 0;
+            assert_eq!(action, Action::Pull, "L12: a turn must begin with a pull");
+            assert!(
+                after.bag().len() < before.bag().len(),
+                "L12: the pull took no token from the bag"
+            );
+            assert!(
+                !before.end_triggered(),
+                "L12: a turn began after the end was triggered"
+            );
+            assert!(
+                self.turns <= MOST_TURNS,
+                "L12: turn {} is past the {MOST_TURNS} the game allows",
+                self.turns
+            );
+        }
+        if action == Action::Pull {
+            self.pulls_this_turn += 1;
+        }
+
+        // The turn ends with REFRESH, when Done is chosen in the score phase.
+        if before.phase() == Phase::Score && action == Action::Done {
+            assert!(
+                self.pulls_this_turn >= 1,
+                "L12: a turn ended without pulling a token"
+            );
+
+            // L10: right after REFRESH the player holds a full hand, or the deck is empty.
+            let hand = after.hand(mover).len();
+            assert!(
+                hand == components().hand_size || after.deck().is_empty(),
+                "L10: after REFRESH {mover:?} holds {hand} cards and the deck holds {}",
+                after.deck().len()
+            );
+
+            // The turn passes. If the end was triggered, the opponent gets the last chance.
+            assert_eq!(after.to_move(), mover.other());
+            let expected = if after.end_triggered() {
+                Phase::LastChance
+            } else {
+                Phase::TurnStart
+            };
+            assert_eq!(after.phase(), expected, "the turn did not pass correctly");
+        }
+        if before.phase() == Phase::LastChance && action == Action::Done {
+            assert_eq!(after.phase(), Phase::GameOver);
+        }
+
+        // Which trigger ended the game, the first time it fires.
+        if !before.end_triggered() && after.end_triggered() {
+            assert!(self.trigger.is_none());
+            self.trigger = Some(match (after.bag().is_empty(), after.deck().is_empty()) {
+                (true, false) => Trigger::Bag,
+                (false, true) => Trigger::Deck,
+                other => panic!("the end triggered but (bag empty, deck empty) is {other:?}"),
+            });
+        }
+
+        // L14: a card is scored only if its pattern was on the board just before, as the naive
+        // matcher sees it. The card moves from the hand to the pile, and the tokens stay.
+        if let Action::ScoreCard(card) = action {
+            self.score_cards += 1;
+            if before.phase() == Phase::LastChance {
+                self.last_chance_score_cards += 1;
+            }
+            assert!(
+                naive_match(goal_card(card), &top_tokens(before)),
+                "L14: {card:?} was scored but its pattern was not on the board"
+            );
+            assert!(
+                before.hand(mover).contains(&card),
+                "{card:?} was not in the hand"
+            );
+            assert!(
+                !after.hand(mover).contains(&card),
+                "{card:?} is still in the hand"
+            );
+            assert_eq!(after.scored(mover).last(), Some(&card));
+            assert_eq!(
+                top_tokens(after),
+                top_tokens(before),
+                "scoring moved a token"
+            );
+        } else {
+            assert_eq!(after.scored(Player::One), before.scored(Player::One));
+            assert_eq!(after.scored(Player::Two), before.scored(Player::Two));
+        }
+
+        // L15: no score ever decreases.
+        for player in Player::ALL {
+            assert!(
+                after.scores()[player.index()] >= before.scores()[player.index()],
+                "L15: the score of {player:?} went from {} to {}",
+                before.scores()[player.index()],
+                after.scores()[player.index()]
+            );
+        }
+    }
+
+    /// The report for a game that has ended. Panics if it has not.
+    pub fn finish(self, last: &GameState) -> GameReport {
+        assert!(last.is_terminal(), "the game did not end");
+        assert!(
+            self.turns <= MOST_TURNS,
+            "L12: the game took {} turns",
+            self.turns
+        );
+        GameReport {
+            turns: self.turns,
+            actions: self.actions,
+            score_cards: self.score_cards,
+            last_chance_score_cards: self.last_chance_score_cards,
+            trigger: self.trigger.expect("a game ends only after a trigger"),
+        }
+    }
+}
