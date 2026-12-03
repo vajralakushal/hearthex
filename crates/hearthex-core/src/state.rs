@@ -1,0 +1,218 @@
+//! The state of a game, and how a game is set up (`RULES.md` §3).
+
+use crate::data::{board, components};
+use crate::fire_up::fire_up_cmp;
+use crate::ids::{CardId, Color, Player, SpaceId, CARD_COUNT, PLAYER_COUNT, SPACE_COUNT};
+use crate::phase::Phase;
+use crate::rng::{index_below, seeded, shuffle};
+use crate::token::TokenId;
+use rand_chacha::ChaCha8Rng;
+use std::array;
+use std::cmp::Ordering;
+
+/// The tokens on one space, bottom to top. It never holds more than
+/// `max_stack_height` tokens from `data/components.toml` (law L5).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Stack {
+    tokens: Vec<TokenId>,
+}
+
+/// A token was pushed onto a stack that is already at its maximum height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackFull;
+
+impl Stack {
+    pub fn new() -> Stack {
+        Stack::default()
+    }
+
+    /// Put `token` on top, or refuse and leave the stack as it was.
+    pub fn push(&mut self, token: TokenId) -> Result<(), StackFull> {
+        if self.tokens.len() >= components().max_stack_height {
+            return Err(StackFull);
+        }
+        self.tokens.push(token);
+        Ok(())
+    }
+
+    /// Bottom to top.
+    pub fn tokens(&self) -> &[TokenId] {
+        &self.tokens
+    }
+
+    pub fn top(&self) -> Option<TokenId> {
+        self.tokens.last().copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tokens.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
+}
+
+/// Everything about a game in progress, hidden information included.
+///
+/// Every token is in exactly one of the board, the bag, the extras or `held` (L1). Every goal
+/// card is in exactly one of the deck, a hand or a scored pile (L3). Two states are equal only
+/// if they would play out identically, random number generator included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameState {
+    /// Indexed by [`SpaceId::index`].
+    board: [Stack; SPACE_COUNT],
+    bag: Vec<TokenId>,
+    /// Set aside at setup, used only if the bag runs out (`RULES.md` §7).
+    extras: Vec<TokenId>,
+    /// Pulled but not yet placed.
+    held: Vec<TokenId>,
+    /// Top card first.
+    deck: Vec<CardId>,
+    /// Indexed by [`Player::index`], as are the next four fields.
+    hands: [Vec<CardId>; PLAYER_COUNT],
+    scored: [Vec<CardId>; PLAYER_COUNT],
+    coins: [usize; PLAYER_COUNT],
+    coins_spent: [usize; PLAYER_COUNT],
+    first_player: Player,
+    to_move: Player,
+    phase: Phase,
+    rng: ChaCha8Rng,
+}
+
+/// Start a game. The same seed gives the same game on every build (law L16).
+pub fn new_game(seed: u64) -> GameState {
+    GameState::new(seed)
+}
+
+impl GameState {
+    /// Set up a game by the steps of `RULES.md` §3, in order. The random draws happen in that
+    /// order too, so changing the order changes every game.
+    pub fn new(seed: u64) -> GameState {
+        let components = components();
+        let mut rng = seeded(seed);
+
+        // 1. Each player takes their coins.
+        let coins = [components.coins_per_player; PLAYER_COUNT];
+
+        // 2. Shuffle the deck. Player One draws their hand from the top, then Player Two.
+        let mut deck: Vec<CardId> = (1..=CARD_COUNT).filter_map(CardId::new).collect();
+        shuffle(&mut rng, &mut deck);
+        let hands: [Vec<CardId>; PLAYER_COUNT] =
+            array::from_fn(|_| deck.drain(..components.hand_size).collect());
+
+        // 3. One solid of each color on the starting spaces, in random order.
+        let mut ring_colors = Color::ALL;
+        shuffle(&mut rng, &mut ring_colors);
+        let mut board_stacks: [Stack; SPACE_COUNT] = array::from_fn(|_| Stack::new());
+        let mut ring_tokens = Vec::new();
+        for (&space, color) in board().starting_spaces.iter().zip(ring_colors) {
+            let token = first_solid(color, 0);
+            board_stacks[space.index()]
+                .push(token)
+                .expect("a starting space is empty");
+            ring_tokens.push(token);
+        }
+
+        // 4. The next solid of each color is set aside as the extras.
+        let extras: Vec<TokenId> = Color::ALL.map(|color| first_solid(color, 1)).to_vec();
+
+        // 5. Everything else goes in the bag: the other solids, then the hybrids, by id.
+        let mut bag: Vec<TokenId> = TokenId::all()
+            .filter(|t| !ring_tokens.contains(t) && !extras.contains(t))
+            .collect();
+
+        // 6. Each player pulls a token. Both go back, and the higher goes first.
+        let first_player = loop {
+            let one = pull(&mut rng, &mut bag);
+            let two = pull(&mut rng, &mut bag);
+            let result = fire_up_cmp(one.kind(), two.kind());
+            bag.push(one);
+            bag.push(two);
+            match result {
+                Ordering::Greater => break Player::One,
+                Ordering::Less => break Player::Two,
+                Ordering::Equal => {}
+            }
+        };
+
+        GameState {
+            board: board_stacks,
+            bag,
+            extras,
+            held: Vec::new(),
+            deck,
+            hands,
+            scored: array::from_fn(|_| Vec::new()),
+            coins,
+            coins_spent: [0; PLAYER_COUNT],
+            first_player,
+            to_move: first_player,
+            phase: Phase::TurnStart,
+            rng,
+        }
+    }
+
+    pub fn stack(&self, space: SpaceId) -> &Stack {
+        &self.board[space.index()]
+    }
+
+    pub fn bag(&self) -> &[TokenId] {
+        &self.bag
+    }
+
+    pub fn extras(&self) -> &[TokenId] {
+        &self.extras
+    }
+
+    /// Tokens pulled but not yet placed.
+    pub fn held(&self) -> &[TokenId] {
+        &self.held
+    }
+
+    /// The deck, top card first.
+    pub fn deck(&self) -> &[CardId] {
+        &self.deck
+    }
+
+    pub fn hand(&self, player: Player) -> &[CardId] {
+        &self.hands[player.index()]
+    }
+
+    pub fn scored(&self, player: Player) -> &[CardId] {
+        &self.scored[player.index()]
+    }
+
+    /// Coins the player still holds.
+    pub fn coins(&self, player: Player) -> usize {
+        self.coins[player.index()]
+    }
+
+    /// Coins the player has spent.
+    pub fn coins_spent(&self, player: Player) -> usize {
+        self.coins_spent[player.index()]
+    }
+
+    pub fn first_player(&self) -> Player {
+        self.first_player
+    }
+
+    pub fn to_move(&self) -> Player {
+        self.to_move
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+}
+
+/// The `copy`-th solid of `color`. The data files give every color at least two.
+fn first_solid(color: Color, copy: usize) -> TokenId {
+    TokenId::solid(color, copy).expect("every color has at least 2 solid tokens")
+}
+
+/// Pull a uniformly random token out of the bag.
+fn pull(rng: &mut ChaCha8Rng, bag: &mut Vec<TokenId>) -> TokenId {
+    let pick = index_below(rng, bag.len());
+    bag.remove(pick)
+}

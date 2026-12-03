@@ -105,3 +105,27 @@ impl TokenKind {
         self.0 as usize
     }
 }
+
+pub const PLAYER_COUNT: usize = 2;
+
+/// One of the two players.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Player {
+    One,
+    Two,
+}
+
+impl Player {
+    pub const ALL: [Player; PLAYER_COUNT] = [Player::One, Player::Two];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn other(self) -> Player {
+        match self {
+            Player::One => Player::Two,
+            Player::Two => Player::One,
+        }
+    }
+}
