@@ -652,30 +652,35 @@ fn a_card_whose_pattern_only_exists_after_a_chain_can_be_scored() {
     );
 }
 
-// ---- Sky is not available yet ------------------------------------------------------------
+// ---- Every color is available now ---------------------------------------------------------
 
-/// The Sky ability comes in a later pull request. Until then no token can fire it, and a Green
-/// may not target a token none of whose colors is available. The Yellow ability exists, so a
-/// Yellow and the Yellow/Sky hybrid (through its Yellow) can fire and can be targeted. This test
-/// says so, so the pull request that adds the Sky sees it fail and knows to change it.
+/// Every color has an ability, so a Green may target any unfired adjacent top token, and every
+/// hybrid offers both of its colors, after placing (subject to `RULES.md` §5.3) and when a Green
+/// targets it.
 #[test]
-fn sky_is_not_available_yet() {
-    // A placed Sky cannot fire, even beside a token.
+fn every_color_can_fire_and_a_green_may_target_any_of_them() {
+    // A placed Sky can fire, even with no neighbour at all.
     let sky = after_placing(solid(Sky), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(sky.legal_actions(), [Action::Done]);
-    assert_rejected_and_unchanged(&sky, Action::Fire(Sky));
+    assert_eq!(sky.legal_actions(), [Action::Done, Action::Fire(Sky)]);
 
-    // A hybrid with Sky offers only its other color.
+    // A hybrid with Sky offers both of its colors.
     let yellow_sky = after_placing(hybrid(YELLOW_SKY), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(fire_actions(&yellow_sky), [Action::Fire(Yellow)]);
-    assert_rejected_and_unchanged(&yellow_sky, Action::Fire(Sky));
+    assert_eq!(
+        fire_actions(&yellow_sky),
+        [Action::Fire(Yellow), Action::Fire(Sky)]
+    );
     let sky_navy = after_placing(hybrid(SKY_NAVY), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(fire_actions(&sky_navy), [Action::Fire(Navy)]);
-    assert_rejected_and_unchanged(&sky_navy, Action::Fire(Sky));
+    assert_eq!(
+        fire_actions(&sky_navy),
+        [Action::Fire(Sky), Action::Fire(Navy)]
+    );
 
-    // A Green cannot target a solid Sky, and is not offered Fire if that is all there is.
+    // A Green may target a solid Sky, and is offered Fire if that is all there is.
     let only_sky = after_placing(solid(Green), at(0, 0), &[(at(1, 0), &[solid(Sky)])]);
-    assert_eq!(only_sky.legal_actions(), [Action::Done]);
+    assert_eq!(
+        only_sky.legal_actions(),
+        [Action::Done, Action::Fire(Green)]
+    );
     let mut state = after_placing(
         solid(Green),
         at(0, 0),
@@ -689,13 +694,20 @@ fn sky_is_not_available_yet() {
     apply_all(&mut state, &[Action::Fire(Green)]);
     assert_eq!(
         state.legal_actions(),
-        spaces(&[at(-1, 0), at(0, 1), at(0, -1)])
+        spaces(&[at(1, 0), at(-1, 0), at(0, 1), at(0, -1)])
     );
 
-    // A Green may target a hybrid with one available color, and only that color is offered.
-    for (kind, color) in [(hybrid(YELLOW_SKY), Yellow), (hybrid(SKY_NAVY), Navy)] {
+    // A Green targeting a hybrid is asked which of its two abilities to use, and both are offered.
+    for (kind, colors) in [
+        (hybrid(YELLOW_SKY), [Yellow, Sky]),
+        (hybrid(SKY_NAVY), [Sky, Navy]),
+    ] {
         let state = target_chosen(at(0, 0), at(1, 0), &[(at(1, 0), &[kind])]);
         assert_eq!(state.phase(), Phase::GreenAbility, "{kind:?}");
-        assert_eq!(state.legal_actions(), [Action::Fire(color)], "{kind:?}");
+        assert_eq!(
+            state.legal_actions(),
+            colors.map(Action::Fire).to_vec(),
+            "{kind:?}"
+        );
     }
 }
