@@ -10,8 +10,11 @@
 //! ... until the pull comes out right (`find_seed`). A test that needs the three pulled tokens to
 //! be known puts exactly those three in the bag.
 
+#[path = "common/offers.rs"]
+mod offers;
 #[path = "common/sketch.rs"]
 mod sketch;
+use offers::Offers;
 
 use hearthex_core::{
     Action, Color, GameState, IllegalAction, Phase, Player, Position, SpaceId, TokenId, TokenKind,
@@ -69,7 +72,7 @@ fn assert_rejected_and_unchanged(state: &GameState, action: Action) {
 
 fn fire_actions(state: &GameState) -> Vec<Action> {
     state
-        .legal_actions()
+        .offers()
         .into_iter()
         .filter(|a| matches!(a, Action::Fire(_)))
         .collect()
@@ -102,7 +105,7 @@ fn tokens_everywhere(state: &GameState) -> usize {
 /// The `PickToken` actions the state offers.
 fn picks(state: &GameState) -> Vec<Action> {
     state
-        .legal_actions()
+        .offers()
         .into_iter()
         .filter(|a| matches!(a, Action::PickToken(_)))
         .collect()
@@ -229,10 +232,10 @@ fn all_extras() -> Vec<TokenKind> {
 #[test]
 fn a_solid_sky_offers_fire_sky_with_or_without_neighbours() {
     let alone = after_placing(solid(Sky), at(0, 0), &[]);
-    assert_eq!(alone.legal_actions(), [Action::Done, Action::Fire(Sky)]);
+    assert_eq!(alone.offers(), [Action::Done, Action::Fire(Sky)]);
 
     let beside = after_placing(solid(Sky), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(beside.legal_actions(), [Action::Done, Action::Fire(Sky)]);
+    assert_eq!(beside.offers(), [Action::Done, Action::Fire(Sky)]);
 }
 
 #[test]
@@ -244,7 +247,7 @@ fn the_yellow_sky_hybrid_offers_both_fire_yellow_and_fire_sky_with_or_without_ne
     ] {
         let state = after_placing(hybrid(YELLOW_SKY), at(0, 0), others);
         assert_eq!(
-            state.legal_actions(),
+            state.offers(),
             [Action::Done, Action::Fire(Yellow), Action::Fire(Sky)],
             "{others:?}"
         );
@@ -255,11 +258,11 @@ fn the_yellow_sky_hybrid_offers_both_fire_yellow_and_fire_sky_with_or_without_ne
 fn the_sky_navy_hybrid_offers_fire_sky_always_and_fire_navy_only_with_something_to_move() {
     // Alone, a Navy has nothing to move, but a Sky always has something to do.
     let alone = after_placing(hybrid(SKY_NAVY), at(0, 0), &[]);
-    assert_eq!(alone.legal_actions(), [Action::Done, Action::Fire(Sky)]);
+    assert_eq!(alone.offers(), [Action::Done, Action::Fire(Sky)]);
 
     let beside = after_placing(hybrid(SKY_NAVY), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
     assert_eq!(
-        beside.legal_actions(),
+        beside.offers(),
         [Action::Done, Action::Fire(Sky), Action::Fire(Navy)]
     );
 }
@@ -279,7 +282,7 @@ fn a_token_without_sky_never_offers_fire_sky() {
     ];
     for kind in without_sky {
         let state = after_placing(kind, at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-        assert!(!state.legal_actions().contains(&Action::Fire(Sky)));
+        assert!(!state.offers().contains(&Action::Fire(Sky)));
         assert_rejected_and_unchanged(&state, Action::Fire(Sky));
     }
 }
@@ -379,7 +382,7 @@ fn firing_the_sky_navy_hybrid_as_a_sky_pulls_three_and_as_a_navy_does_not() {
 fn three_different_kinds_give_three_choices() {
     let state = fired_sky(&[solid(Red), solid(Navy), solid(Green)], &all_extras());
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         [
             Action::PickToken(solid(Red)),
             Action::PickToken(solid(Navy)),
@@ -393,7 +396,7 @@ fn three_different_kinds_give_three_choices() {
         &all_extras(),
     );
     assert_eq!(
-        with_hybrid.legal_actions(),
+        with_hybrid.offers(),
         [
             Action::PickToken(solid(Red)),
             Action::PickToken(solid(Green)),
@@ -406,7 +409,7 @@ fn three_different_kinds_give_three_choices() {
 fn two_tokens_of_the_same_kind_give_two_choices() {
     let state = fired_sky(&[solid(Red), solid(Red), solid(Navy)], &all_extras());
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         [
             Action::PickToken(solid(Red)),
             Action::PickToken(solid(Navy))
@@ -417,7 +420,7 @@ fn two_tokens_of_the_same_kind_give_two_choices() {
 #[test]
 fn three_tokens_of_the_same_kind_give_one_choice() {
     let state = fired_sky(&[solid(Red), solid(Red), solid(Red)], &all_extras());
-    assert_eq!(state.legal_actions(), [Action::PickToken(solid(Red))]);
+    assert_eq!(state.offers(), [Action::PickToken(solid(Red))]);
 }
 
 #[test]
@@ -437,7 +440,7 @@ fn a_kind_that_is_not_held_is_rejected_and_so_is_everything_else() {
         let space = SpaceId::new(index).unwrap();
         assert_rejected_and_unchanged(&state, Action::Space(space));
     }
-    assert_eq!(picks(&state).len(), state.legal_actions().len());
+    assert_eq!(picks(&state).len(), state.offers().len());
 }
 
 #[test]
@@ -520,8 +523,8 @@ fn the_legal_places_are_every_space_with_room_including_the_skys_own() {
     apply_all(&mut state, &[first_pick]);
 
     assert_eq!(state.phase(), Phase::Place);
-    assert_eq!(state.legal_actions(), every_space_except(&[at(1, 0)]));
-    assert!(state.legal_actions().contains(&Action::Space(at(0, 0))));
+    assert_eq!(state.offers(), every_space_except(&[at(1, 0)]));
+    assert!(state.offers().contains(&Action::Space(at(0, 0))));
     assert_rejected_and_unchanged(&state, Action::Space(at(1, 0)));
 }
 
@@ -536,7 +539,7 @@ fn a_full_stack_is_not_a_legal_place_even_when_the_sky_is_on_it() {
     apply_all(&mut state, &[Action::Fire(Sky)]);
     let first_pick = picks(&state)[0];
     apply_all(&mut state, &[first_pick]);
-    assert_eq!(state.legal_actions(), every_space_except(&[at(0, 0)]));
+    assert_eq!(state.offers(), every_space_except(&[at(0, 0)]));
 }
 
 #[test]
@@ -551,10 +554,7 @@ fn done_pull_fire_and_picks_are_not_legal_while_placing_the_kept_token() {
     for color in Color::ALL {
         assert_rejected_and_unchanged(&state, Action::Fire(color));
     }
-    assert!(state
-        .legal_actions()
-        .iter()
-        .all(|a| matches!(a, Action::Space(_))));
+    assert!(state.offers().iter().all(|a| matches!(a, Action::Space(_))));
 }
 
 #[test]
@@ -580,7 +580,7 @@ fn placing_the_kept_token_goes_straight_to_score_and_it_is_not_fired() {
             [sky],
             "{kind:?}: the placed token must not be marked fired"
         );
-        assert_eq!(state.legal_actions(), [Action::Done], "{kind:?}");
+        assert_eq!(state.offers(), [Action::Done], "{kind:?}");
         for color in Color::ALL {
             assert_rejected_and_unchanged(&state, Action::Fire(color));
         }
@@ -653,7 +653,7 @@ fn green_placed(others: &[(SpaceId, &[TokenKind])]) -> GameState {
 #[test]
 fn a_green_with_only_a_sky_beside_it_may_fire_it() {
     let state = green_placed(&[(at(1, 0), &[solid(Sky)])]);
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Green)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Green)]);
 }
 
 #[test]
@@ -666,7 +666,7 @@ fn a_green_may_target_every_kind_of_adjacent_top_token() {
     ]);
     apply_all(&mut state, &[Action::Fire(Green)]);
     assert_eq!(
-        state.legal_actions(),
+        state.offers(),
         spaces(&[at(1, 0), at(-1, 0), at(0, 1), at(0, -1)])
     );
 }
@@ -679,7 +679,7 @@ fn a_green_firing_a_solid_sky_pulls_three_and_the_chain_ends_there() {
     let bag_before = state.bag().to_vec();
 
     apply_all(&mut state, &[Action::Fire(Green)]);
-    assert_eq!(state.legal_actions(), spaces(&[at(1, 0)]));
+    assert_eq!(state.offers(), spaces(&[at(1, 0)]));
     apply_all(&mut state, &[Action::Space(at(1, 0))]);
 
     // The Sky fires at once: no choice of ability for a solid token.
@@ -712,10 +712,7 @@ fn a_green_targeting_the_sky_navy_hybrid_is_asked_which_ability_and_both_are_off
     let mut start = green_placed(&others);
     apply_all(&mut start, &[Action::Fire(Green), Action::Space(at(1, 0))]);
     assert_eq!(start.phase(), Phase::GreenAbility);
-    assert_eq!(
-        start.legal_actions(),
-        [Action::Fire(Sky), Action::Fire(Navy)]
-    );
+    assert_eq!(start.offers(), [Action::Fire(Sky), Action::Fire(Navy)]);
     assert_rejected_and_unchanged(&start, Action::Fire(Yellow));
 
     let as_sky = after(&start, &[Action::Fire(Sky)]);
@@ -732,10 +729,7 @@ fn a_green_targeting_the_yellow_sky_hybrid_is_offered_both_abilities() {
     let mut state = green_placed(&[(at(1, 0), &[hybrid(YELLOW_SKY)])]);
     apply_all(&mut state, &[Action::Fire(Green), Action::Space(at(1, 0))]);
     assert_eq!(state.phase(), Phase::GreenAbility);
-    assert_eq!(
-        state.legal_actions(),
-        [Action::Fire(Yellow), Action::Fire(Sky)]
-    );
+    assert_eq!(state.offers(), [Action::Fire(Yellow), Action::Fire(Sky)]);
 
     let as_sky = after(&state, &[Action::Fire(Sky)]);
     assert_eq!(as_sky.phase(), Phase::SkyPick);
@@ -753,7 +747,7 @@ fn a_yellow_pulling_a_sky_can_fire_it() {
     let yellow = top(&start, at(0, 0));
     let mut state = after(&start, &[Action::Fire(Yellow), Action::Space(at(1, 0))]);
     let sky = top(&state, at(1, 0));
-    assert_eq!(state.legal_actions(), [Action::Done, Action::Fire(Sky)]);
+    assert_eq!(state.offers(), [Action::Done, Action::Fire(Sky)]);
 
     apply_all(&mut state, &[Action::Fire(Sky)]);
     assert_eq!(state.phase(), Phase::SkyPick);
@@ -783,7 +777,7 @@ fn a_sky_that_fired_cannot_be_fired_again_by_a_green_the_sky_kept() {
         ],
     );
     assert_eq!(state.phase(), Phase::Score);
-    assert_eq!(state.legal_actions(), [Action::Done]);
+    assert_eq!(state.offers(), [Action::Done]);
 }
 
 // ---- The bag runs low (§7, R-29) ---------------------------------------------------------------
@@ -794,7 +788,7 @@ fn finish_turn(state: &GameState) -> GameState {
     let mut state = state.clone();
     let first_pick = picks(&state)[0];
     apply_all(&mut state, &[first_pick]);
-    let first_space = state.legal_actions()[0];
+    let first_space = state.offers()[0];
     apply_all(&mut state, &[first_space]);
     assert_eq!(state.phase(), Phase::Score);
     apply_all(&mut state, &[Action::Done]);
@@ -841,7 +835,7 @@ fn with_exactly_three_in_the_bag_the_opponent_gets_the_last_chance_after_this_tu
         2,
         "the two returned tokens stay in the bag"
     );
-    assert!(!state.legal_actions().contains(&Action::Pull));
+    assert!(!state.offers().contains(&Action::Pull));
     apply_all(&mut state, &[Action::Done]);
     assert!(state.is_terminal());
 }
@@ -894,7 +888,7 @@ fn a_sky_that_brings_in_the_extras_ends_the_game_after_this_turn_with_a_bag_that
     assert_eq!(state.phase(), Phase::LastChance);
     assert_eq!(state.to_move(), Player::Two);
     assert_eq!(state.bag().len(), 8 - 3 + 2);
-    assert!(!state.legal_actions().contains(&Action::Pull));
+    assert!(!state.offers().contains(&Action::Pull));
 }
 
 #[test]
@@ -976,7 +970,7 @@ fn a_card_whose_pattern_exists_after_a_sky_placement_can_be_scored() {
         &mut elsewhere,
         &[Action::PickToken(solid(Green)), Action::Space(at(0, -2))],
     );
-    assert_eq!(elsewhere.legal_actions(), [Action::Done]);
+    assert_eq!(elsewhere.offers(), [Action::Done]);
 
     let mut state = build();
     apply_all(&mut state, &to_pick);
@@ -985,10 +979,7 @@ fn a_card_whose_pattern_exists_after_a_sky_placement_can_be_scored() {
         &[Action::PickToken(solid(Green)), Action::Space(at(1, 0))],
     );
     assert_eq!(state.phase(), Phase::Score);
-    assert_eq!(
-        state.legal_actions(),
-        [Action::Done, Action::ScoreCard(card(1))]
-    );
+    assert_eq!(state.offers(), [Action::Done, Action::ScoreCard(card(1))]);
     apply_all(&mut state, &[Action::ScoreCard(card(1))]);
     assert_eq!(state.scored(Player::One), [card(1)]);
 }

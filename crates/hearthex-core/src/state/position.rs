@@ -250,6 +250,8 @@ impl Position {
             source: None,
             navy_moved: None,
             sky_placing: false,
+            coin_spent: false,
+            bottom_return: None,
             end_triggered,
             rng: seeded(self.seed),
         })

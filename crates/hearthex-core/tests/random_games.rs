@@ -1,11 +1,16 @@
 //! Whole games played at random from setup to the final scores, with every law checked after
-//! every action: L1 to L7 and L9 to L15, plus a replica that replays each action (L16).
+//! every action: L1 to L15, plus a replica that replays each action (L16).
 //!
 //! Abilities exist for all six colors, so L6, L7 and L9 are checked for their moves, swaps, pulls
 //! and target choices and for the one-fire-per-token bookkeeping. A Yellow pulls one token
 //! mid-turn and a Sky pulls three and returns two, so L1 is checked with 1 or 3 tokens in hand and
 //! with the extras moved into the bag, and the checker counts where the extras are and when the
-//! end should trigger. L8 is about the coin, which does not exist yet. L17 and L18 are about `observation`, which does not exist yet.
+//! end should trigger.
+//!
+//! The coin is spent by the same uniform policy as every other action, so it is spent early and
+//! often. L8 (one coin per turn, the last chance counting as a turn) is checked for every coin,
+//! and L3 and L4 are checked through `Bottom` against the checker's own model of the deck order,
+//! the hands and the coins. L17 and L18 are about `observation`, which does not exist yet.
 
 mod common;
 #[path = "common/lcg.rs"]
@@ -18,8 +23,9 @@ mod play;
 mod turn_laws;
 
 use common::laws::check_all;
-use hearthex_core::{GameState, Outcome, Player};
+use hearthex_core::{Action, GameState, Outcome, Phase, Player};
 use lcg::Lcg;
+use std::collections::HashSet;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use turn_laws::{check_state, GameChecker, GameReport, Trigger};
 
@@ -28,21 +34,30 @@ use turn_laws::{check_state, GameChecker, GameReport, Trigger};
 /// games to be sure of seeing enough of them. The Sky ability made those rarer still (see below).
 const GAMES: u64 = 3_000;
 
-/// Play one game from `seed` with every law checked after every action.
-fn checked_random_game(seed: u64) -> (GameState, GameReport) {
+/// The policy's own generator, so the choices do not depend on the engine's.
+fn policy_rng(seed: u64) -> Lcg {
+    Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32)
+}
+
+/// Play one game from `seed`, choosing actions with `choose`, with every law checked after every
+/// action.
+fn checked_game(
+    seed: u64,
+    choose: impl FnMut(&GameState, &[Action]) -> Action,
+) -> (GameState, GameReport) {
     let start = GameState::new(seed);
     check_all(&start);
     check_state(&start);
 
-    // The policy has its own generator, so the choices do not depend on the engine's.
-    let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32);
     let mut checker = GameChecker::default();
+    checker.check_coin_offers(&start);
     // L16: a second game fed the same actions stays equal to the first after every step.
     let mut replica = GameState::new(seed);
-    let (last, _) = play::play(seed, play::uniform(&mut rng), |before, action, after| {
+    let (last, _) = play::play(seed, choose, |before, action, after| {
         check_all(after);
         check_state(after);
         checker.check_step(before, action, after);
+        checker.check_coin_offers(after);
         replica
             .apply(action)
             .unwrap_or_else(|_| panic!("seed {seed}: the replica rejected {action:?}"));
@@ -50,6 +65,34 @@ fn checked_random_game(seed: u64) -> (GameState, GameReport) {
     });
     let report = checker.finish(&last);
     (last, report)
+}
+
+/// A game played by the uniform policy.
+fn checked_random_game(seed: u64) -> (GameState, GameReport) {
+    let mut rng = policy_rng(seed);
+    checked_game(seed, play::uniform(&mut rng))
+}
+
+/// A game played by the coin-shy policy: uniform, except that `SpendCoin` is left out of the
+/// choices 39 times in 40, and never left out in the last chance, and left out only 2 times in 3
+/// in SCORE. The uniform policy spends all 6 coins in every game, long before the last chance, so
+/// only this policy plays the last chance with a coin in hand, and scores cards with coins still to
+/// spend and then spends one with a hand below 2.
+fn checked_coin_shy_game(seed: u64) -> (GameState, GameReport) {
+    let mut rng = policy_rng(seed);
+    checked_game(seed, |state, legal| {
+        let keeps_coin = match state.phase() {
+            Phase::LastChance => true,
+            Phase::Score => rng.below(3) == 0,
+            _ => rng.below(40) == 0,
+        };
+        let choices: Vec<Action> = legal
+            .iter()
+            .copied()
+            .filter(|&action| keeps_coin || action != Action::SpendCoin)
+            .collect();
+        choices[rng.below(choices.len() as u64) as usize]
+    })
 }
 
 #[test]
@@ -71,6 +114,10 @@ fn random_games_obey_every_law_after_every_action() {
     let mut games_ended_by_a_yellow_pull = 0;
     let (mut fire_skys, mut skys_by_green, mut sky_picks_with_repeats) = (0, 0, 0);
     let (mut sky_fires_short_bag, mut sky_fires_exact_three) = (0, 0);
+    let (mut coins_spent, mut coins_in_last_chance) = (0, 0);
+    let (mut coins_with_small_hand, mut coins_emptying_deck) = (0, 0);
+    let mut coin_phases: HashSet<Phase> = HashSet::new();
+    let mut final_points = 0;
 
     for seed in 0..GAMES {
         // A failure names the seed, so it can be replayed on its own.
@@ -80,6 +127,12 @@ fn random_games_obey_every_law_after_every_action() {
                 resume_unwind(panic)
             });
         actions += report.actions;
+        coins_spent += report.coins_spent;
+        coins_in_last_chance += report.coins_in_last_chance;
+        coins_with_small_hand += report.coins_with_small_hand;
+        coins_emptying_deck += report.coins_emptying_deck;
+        coin_phases.extend(report.coin_phases.iter().copied());
+        final_points += last.scores().iter().sum::<usize>();
         fire_yellows += report.fire_yellows;
         fire_skys += report.fire_skys;
         skys_by_green += report.skys_by_green;
@@ -146,7 +199,15 @@ fn random_games_obey_every_law_after_every_action() {
          {navy_second_uncovered}\n\
          Green chains of 2 or more: {green_chains_of_two}, longest: {longest_green_chain}\n\
          hybrid ability choices: {hybrid_choices}, Green fires that did nothing: \
-         {green_fires_with_nothing}"
+         {green_fires_with_nothing}\n\
+         SpendCoin: {coins_spent} ({:.2} per game), in {} different phases, in the last chance: \
+         {coins_in_last_chance}\n\
+         coins spent with a hand below 2: {coins_with_small_hand}, coins whose draw emptied the \
+         deck: {coins_emptying_deck}\n\
+         average final score per player: {:.2}",
+        coins_spent as f64 / GAMES as f64,
+        coin_phases.len(),
+        final_points as f64 / (2 * GAMES) as f64,
     );
 
     // The run only means something if the games were varied.
@@ -242,17 +303,78 @@ fn random_games_obey_every_law_after_every_action() {
         sky_fires_exact_three >= 245,
         "only {sky_fires_exact_three} Skys were fired with exactly 3 in the bag"
     );
+    assert!(coins_spent >= 5_000, "only {coins_spent} SpendCoin actions");
+    assert!(
+        coin_phases.len() >= 12,
+        "SpendCoin was seen in only {} different phases",
+        coin_phases.len()
+    );
+    // Measured over these 3,000 games: all 6 coins are spent in every game (18,000), in 15 phases.
+    // None is spent in the last chance, because by then both players have spent every coin, and
+    // only 49 are spent with a hand below 2. Those two are asserted in the coin-shy test below.
     assert!(by_bag > 0, "no game ended by emptying the bag");
-    // The other trigger, drawing the last goal card, is asserted only in `tests/turn_rules.rs`,
-    // on built positions. It is not asserted here because it has never happened in these games,
-    // and I cannot prove it is impossible. Without coins the deck of 38 only shrinks when a
-    // player scores (REFRESH draws back up to 2), so it needs 38 scored cards within the 30
-    // turns of a game, and a turn scores at most 2. That is allowed on paper (up to 60) but far
-    // from play: random play scores about 1.8 cards a game, and a greedy player that picks each
-    // placement to make the most held cards scorable reached at most 20 in 300 games.
+    // The other trigger, drawing the last goal card, is asserted only in `tests/turn_rules.rs` and
+    // `tests/coin.rs`, on built positions. It is not asserted here because it has never happened
+    // in these games (0 games ended by the deck, and 0 coins drew the last card), and I cannot
+    // prove it is impossible. The deck of 38 only shrinks when a player draws more than they
+    // bottom: a REFRESH after scoring, or a coin with a hand below 2. It needs about 38 such
+    // cards within the 30 turns of a game, and random play scores about 1.7 cards a game.
     assert!(
         games_with_last_chance_scoring > 0,
         "no game scored a card on the last chance"
     );
     assert!(one_wins > 0 && two_wins > 0, "one player never won");
+}
+
+/// The games the coin-shy policy plays. Fewer than the uniform test, as it exists to reach the
+/// states the uniform policy cannot: a coin in hand on the last chance.
+const SHY_GAMES: u64 = 1_500;
+
+#[test]
+fn coin_shy_random_games_obey_every_law_and_spend_coins_late() {
+    let mut coins_spent = 0;
+    let (mut coins_in_last_chance, mut coins_with_small_hand) = (0, 0);
+    let mut coins_emptying_deck = 0;
+    let (mut games_ended_by_the_deck, mut games_with_unspent_coins) = (0, 0);
+    let mut coin_phases: HashSet<Phase> = HashSet::new();
+    for seed in 0..SHY_GAMES {
+        let (last, report) = catch_unwind(AssertUnwindSafe(|| checked_coin_shy_game(seed)))
+            .unwrap_or_else(|panic| {
+                eprintln!("the coin-shy random game with seed {seed} failed");
+                resume_unwind(panic)
+            });
+        coins_spent += report.coins_spent;
+        coins_in_last_chance += report.coins_in_last_chance;
+        coins_with_small_hand += report.coins_with_small_hand;
+        coins_emptying_deck += report.coins_emptying_deck;
+        coin_phases.extend(report.coin_phases.iter().copied());
+        games_ended_by_the_deck += usize::from(report.trigger == Trigger::Deck);
+        games_with_unspent_coins +=
+            usize::from(last.coins(Player::One) + last.coins(Player::Two) > 0);
+    }
+    println!(
+        "{SHY_GAMES} coin-shy games\n\
+         SpendCoin: {coins_spent} ({:.2} per game), in {} different phases, in the last chance: \
+         {coins_in_last_chance}\n\
+         coins spent with a hand below 2: {coins_with_small_hand}, coins whose draw emptied the \
+         deck: {coins_emptying_deck}, games ended by the deck: {games_ended_by_the_deck}\n\
+         games that ended with a coin unspent: {games_with_unspent_coins}",
+        coins_spent as f64 / SHY_GAMES as f64,
+        coin_phases.len(),
+    );
+    // Measured over these 1,500 games: 6,564 coins (4.38 per game) in 16 phases, 441 in the last
+    // chance and 328 with a hand below 2. No coin drew the last card and no game ended by the deck,
+    // as in the uniform games, so those two are not asserted. The floors are the 100 asked for.
+    assert!(
+        coins_in_last_chance >= 100,
+        "only {coins_in_last_chance} coins were spent in the last chance"
+    );
+    assert!(
+        coins_with_small_hand >= 100,
+        "only {coins_with_small_hand} coins were spent with a hand below 2"
+    );
+    assert!(
+        games_with_unspent_coins > 0,
+        "every game spent every coin, so this policy is not shy"
+    );
 }

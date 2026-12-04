@@ -114,6 +114,13 @@ pub struct GameState {
     /// A Sky kept a token and it is still to be placed. Placing it goes straight to scoring: it is
     /// not fired and not on offer to fire (R-16).
     sky_placing: bool,
+    /// The player to move has spent a coin in the turn in progress (R-11, law L8). Cleared when the
+    /// turn passes, so the opponent's last chance is a turn of its own (R-22).
+    coin_spent: bool,
+    /// The phase a coin interrupted, while the player is putting cards on the bottom of the deck
+    /// (`Phase::Bottom`). `None` in every other phase. Everything else the interrupted ability
+    /// holds (`held`, `firing`, `source`, `navy_moved`, `sky_placing`) stays as it was.
+    bottom_return: Option<Phase>,
     /// The last token was pulled or the last goal card was drawn (`RULES.md` §7, R-23). The
     /// player to move finishes their turn, then the opponent gets the last chance.
     end_triggered: bool,
@@ -194,6 +201,8 @@ impl GameState {
             source: None,
             navy_moved: None,
             sky_placing: false,
+            coin_spent: false,
+            bottom_return: None,
             end_triggered: false,
             rng,
         }

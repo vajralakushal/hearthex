@@ -1,7 +1,11 @@
 //! The turn: which actions are legal, and what each one does (`RULES.md` §4, §7 and §9).
 //!
-//! This covers a game with all six abilities and no coins, so it offers no `SpendCoin` or
-//! `BottomCard`.
+//! This covers the whole turn: all six abilities and the coin.
+//!
+//! A coin (`RULES.md` §4.4) can interrupt any phase before REFRESH. `spend_coin` takes the coin and
+//! draws, and if the hand is then above the hand size the game moves to `Phase::Bottom`, remembering
+//! the interrupted phase in `bottom_return`. It touches nothing else, so when the last card is
+//! bottomed the game goes back to that phase with the ability's state as it was.
 //!
 //! Firing is shared by every ability. `firing` is the token whose ability is on offer or being
 //! used, `has_effect` says whether a color's ability has anything to act on, `can_fire` says
@@ -10,10 +14,10 @@
 //! carries on from that token's own position (§5.1).
 
 use super::{pull, GameState, StackFull};
-use crate::action::Action;
+use crate::action::{Action, ActionKind};
 use crate::data::components;
 use crate::geometry::neighbours;
-use crate::ids::{Color, SpaceId, TokenKind, SPACE_COUNT};
+use crate::ids::{CardId, Color, SpaceId, TokenKind, SPACE_COUNT};
 use crate::matcher::find_match;
 use crate::phase::Phase;
 use crate::token::TokenId;
@@ -21,6 +25,9 @@ use std::array;
 
 /// How many tokens a Sky pulls, whatever the bag holds (`RULES.md` §5, R-16).
 const SKY_PULL: usize = 3;
+
+/// How many goal cards a coin draws, or as many as the deck has (`RULES.md` §4.4, R-12, R-27).
+const COIN_DRAW: usize = 2;
 
 /// `apply` was given an action that is not legal right now. The state was left as it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,8 +94,59 @@ impl GameState {
                 self.hand(self.to_move).contains(&card)
                     && find_match(card, &self.top_tokens()).is_some()
             }
+            (_, Action::SpendCoin) => self.can_spend_coin(),
+            (Phase::Bottom, Action::BottomCard(card)) => self.hand(self.to_move).contains(&card),
             _ => false,
         }
+    }
+
+    /// Whether `SpendCoin` is legal (`RULES.md` §4.4): the phase offers it (every phase before
+    /// REFRESH, `Bottom` and `GameOver` excepted), the player to move has a coin (R-11), has not
+    /// spent one this turn (law L8), and the deck has a card to draw (R-28).
+    fn can_spend_coin(&self) -> bool {
+        self.phase.action_kinds().contains(&ActionKind::SpendCoin)
+            && self.coins[self.to_move.index()] > 0
+            && !self.coin_spent
+            && !self.deck.is_empty()
+    }
+
+    /// Spend a coin: it is counted as spent, and the player draws up to `COIN_DRAW` cards from the
+    /// top of the deck. If that takes the last card, the end is triggered (R-23). If the hand now
+    /// holds more than the hand size, the player must bottom the extra cards before anything else,
+    /// so the game moves to `Phase::Bottom` and remembers where to come back to. Otherwise the
+    /// game stays in the phase it was in.
+    fn spend_coin(&mut self) {
+        let player = self.to_move.index();
+        self.coins[player] -= 1;
+        self.coins_spent[player] += 1;
+        self.coin_spent = true;
+        let drawn = COIN_DRAW.min(self.deck.len());
+        self.hands[player].extend(self.deck.drain(..drawn));
+        if drawn > 0 && self.deck.is_empty() {
+            self.end_triggered = true;
+        }
+        if self.hands[player].len() > components().hand_size {
+            self.bottom_return = Some(self.phase);
+            self.phase = Phase::Bottom;
+        }
+    }
+
+    /// Put `card` from the hand on the very bottom of the deck. Once the hand is down to the hand
+    /// size, return to the phase the coin interrupted.
+    fn bottom_card(&mut self, card: CardId) -> Result<(), IllegalAction> {
+        let player = self.to_move.index();
+        let return_to = self.bottom_return.ok_or(IllegalAction)?;
+        let at = self.hands[player]
+            .iter()
+            .position(|&c| c == card)
+            .ok_or(IllegalAction)?;
+        self.hands[player].remove(at);
+        self.deck.push(card);
+        if self.hands[player].len() <= components().hand_size {
+            self.bottom_return = None;
+            self.phase = return_to;
+        }
+        Ok(())
     }
 
     /// Whether `Fire(color)` is offered for the token just placed (`RULES.md` §5.3, R-20): it has
@@ -365,8 +423,11 @@ impl GameState {
                 self.hands[player].remove(at);
                 self.scored[player].push(card);
             }
+            (_, Action::SpendCoin) => self.spend_coin(),
+            (Phase::Bottom, Action::BottomCard(card)) => self.bottom_card(card)?,
             (Phase::Score, Action::Done) => {
                 self.fired.clear();
+                self.coin_spent = false;
                 self.refresh();
                 self.to_move = self.to_move.other();
                 self.phase = if self.end_triggered {

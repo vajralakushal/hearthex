@@ -66,23 +66,25 @@ fn seed_1_with_the_first_legal_action_plays_this_exact_game() {
     assert_eq!(last.outcome(), Some(Outcome::SharedWin));
 }
 
-/// Seed 1 again, with the uniform random policy driven by `Lcg(25)`. This game fires 13 times
-/// (Yellow 3, Sky 4, Red 1, Navy 1, Purple 2, Green 2), lasts 23 turns because the Yellows' and
-/// Skys' pulls take tokens out of the bag, and ends 3 to 7 for Player Two, who scores two cards.
-/// The test generator is part of the pin: changing `tests/common/lcg.rs` moves it.
+/// Seed 1 again, with the uniform random policy driven by `Lcg(25)`. This game fires 11 times
+/// (Yellow 1, Sky 5, Red 0, Navy 1, Purple 2, Green 2), spends all 6 coins, lasts 23 turns because
+/// the Yellows' and Skys' pulls take tokens out of the bag, and ends 0 to 2 for Player Two, who
+/// scores one card (worth 2) and has no coin left. The test generator is part of the pin: changing
+/// `tests/common/lcg.rs` moves it.
 ///
-/// The Sky ability added `Fire(Sky)` and `PickToken` actions and the pulls and placings that follow,
-/// so the same stream picks other actions than before: the game used to take 140 actions and end in
-/// a shared win 3 to 3, and now takes 124 and ends 3 to 7 for Player Two. That move was expected,
-/// and the first-legal-action game above did not move. (Before the Yellow ability, the game took
-/// 159 actions and ended 3 to 7 for Player Two. Before the Navy, Purple and Green abilities, it
-/// took 129 actions and ended 3 to 7 for Player Two. Before the Red ability, it took 125 actions
-/// and ended 10 to 5 for Player One.)
+/// The coin added `SpendCoin` and `BottomCard` actions, so the same stream picks other actions than
+/// before: the game used to take 124 actions and end 3 to 7 for Player Two, and now takes 140 and
+/// ends 0 to 2 for Player Two. That move was expected, and the first-legal-action game above did not
+/// move: `Pull` and `Done` are numbered below `SpendCoin`. (Before the Sky ability, the game took
+/// 140 actions and ended in a shared win 3 to 3. Before the Yellow ability, it took 159 actions and
+/// ended 3 to 7 for Player Two. Before the Navy, Purple and Green abilities, it took 129 actions and
+/// ended 3 to 7 for Player Two. Before the Red ability, it took 125 actions and ended 10 to 5 for
+/// Player One.)
 #[test]
 fn seed_1_with_the_random_policy_plays_this_exact_game() {
     let mut rng = Lcg(25);
     let (last, actions) = play::play(1, play::uniform(&mut rng), |_, _, _| {});
-    assert_eq!(actions.len(), 124);
-    assert_eq!(last.scores(), [3, 7]);
+    assert_eq!(actions.len(), 140);
+    assert_eq!(last.scores(), [0, 2]);
     assert_eq!(last.outcome(), Some(Outcome::Win(Player::Two)));
 }
