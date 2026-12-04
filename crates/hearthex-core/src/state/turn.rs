@@ -142,6 +142,7 @@ impl GameState {
             .ok_or(IllegalAction)?;
         self.hands[player].remove(at);
         self.deck.push(card);
+        self.bottomed[player].push(card);
         if self.hands[player].len() <= components().hand_size {
             self.bottom_return = None;
             self.phase = return_to;
@@ -317,8 +318,13 @@ impl GameState {
 
     /// The space the firing token is on. It may be anywhere in its stack, since a token can
     /// land on top of it.
-    fn firing_space(&self) -> Option<SpaceId> {
-        let token = self.firing?;
+    pub(super) fn firing_space(&self) -> Option<SpaceId> {
+        self.space_of(self.firing?)
+    }
+
+    /// The space whose stack holds `token`, wherever in the stack it sits. `None` if the token is
+    /// not on the board.
+    pub(super) fn space_of(&self, token: TokenId) -> Option<SpaceId> {
         (0..SPACE_COUNT)
             .filter_map(SpaceId::new)
             .find(|&space| self.stack(space).tokens().contains(&token))

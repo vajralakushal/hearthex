@@ -4,10 +4,13 @@
 //! hand-made positions in `position`. They are child modules so they can reach the private
 //! fields below, which nothing outside this module can change directly.
 
+mod observation;
 mod position;
+mod reshuffle;
 mod result;
 mod turn;
 
+pub use observation::{HeldTokens, Observation, SeenToken};
 pub use position::{Position, PositionError};
 pub use result::Outcome;
 pub use turn::IllegalAction;
@@ -96,6 +99,10 @@ pub struct GameState {
     scored: [Vec<CardId>; PLAYER_COUNT],
     coins: [usize; PLAYER_COUNT],
     coins_spent: [usize; PLAYER_COUNT],
+    /// Every card each player has put on the bottom of the deck with a coin, in the order they
+    /// were bottomed. Never pruned, even after the card is drawn again, so it does not tell
+    /// anyone who drew it (`RULES.md` §8). Only its owner may see it.
+    bottomed: [Vec<CardId>; PLAYER_COUNT],
     first_player: Player,
     to_move: Player,
     phase: Phase,
@@ -193,6 +200,7 @@ impl GameState {
             scored: array::from_fn(|_| Vec::new()),
             coins,
             coins_spent: [0; PLAYER_COUNT],
+            bottomed: array::from_fn(|_| Vec::new()),
             first_player,
             to_move: first_player,
             phase: Phase::TurnStart,
@@ -246,6 +254,12 @@ impl GameState {
     /// Coins the player has spent.
     pub fn coins_spent(&self, player: Player) -> usize {
         self.coins_spent[player.index()]
+    }
+
+    /// The cards the player has put on the bottom of the deck with a coin, in order. This is a
+    /// history that is never pruned (see the field). Hidden from the opponent (`RULES.md` §8).
+    pub fn bottomed(&self, player: Player) -> &[CardId] {
+        &self.bottomed[player.index()]
     }
 
     pub fn first_player(&self) -> Player {

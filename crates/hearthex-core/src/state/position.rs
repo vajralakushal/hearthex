@@ -242,6 +242,7 @@ impl Position {
             scored: self.scored,
             coins: self.coins,
             coins_spent: self.coins.map(|held| components.coins_per_player - held),
+            bottomed: array::from_fn(|_| Vec::new()),
             first_player: Player::One,
             to_move: self.to_move,
             phase: self.phase,

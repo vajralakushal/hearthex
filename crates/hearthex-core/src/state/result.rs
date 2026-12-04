@@ -20,15 +20,25 @@ impl GameState {
         self.phase == Phase::GameOver
     }
 
-    /// Each player's points right now: their scored cards plus each unspent coin (law L13).
-    pub fn scores(&self) -> [usize; PLAYER_COUNT] {
+    /// Each player's running score: the points on their scored cards, coins left out. It is the
+    /// score during a game and it never decreases (`RULES.md` §7, R-33, law L15).
+    pub fn card_points(&self) -> [usize; PLAYER_COUNT] {
         Player::ALL.map(|player| {
-            let card_points: usize = self
-                .scored(player)
+            self.scored(player)
                 .iter()
                 .map(|&card| usize::from(goal_card(card).points))
-                .sum();
-            card_points + self.coins(player) * components().coin_value
+                .sum()
+        })
+    }
+
+    /// Each player's final score: [`GameState::card_points`] plus each unspent coin (`RULES.md`
+    /// §7, law L13). Once the game is over this is the result. During the game it is the number
+    /// in brackets next to the running score (R-33), and it drops by one coin whenever a coin is
+    /// spent.
+    pub fn scores(&self) -> [usize; PLAYER_COUNT] {
+        let card_points = self.card_points();
+        Player::ALL.map(|player| {
+            card_points[player.index()] + self.coins(player) * components().coin_value
         })
     }
 

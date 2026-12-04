@@ -969,23 +969,27 @@ impl GameChecker {
             "L9: the fired list does not match the Fire actions of this turn"
         );
 
-        // L15 ("score never decreases"), read for the coin. The points on a player's scored cards
-        // never decrease, and no card ever leaves a scored pile. `scores()` itself drops by one
-        // coin when a coin is spent, which the rules allow, so it is not what is held constant.
-        // NOTE: this reading of L15 is waiting for Kushal's confirmation. LAWS.md is unchanged.
+        // L15 (R-33): the score during a game is the points on the scored cards, and it never
+        // decreases. The engine's `card_points()` is held to that, and to `card_points` above,
+        // which adds the cards up by independent code. No card ever leaves a scored pile.
         for player in Player::ALL {
-            assert!(
-                card_points(after, player) >= card_points(before, player),
-                "L15: the points on the scored cards of {player:?} went from {} to {}",
-                card_points(before, player),
-                card_points(after, player)
+            let (was, now) = (
+                before.card_points()[player.index()],
+                after.card_points()[player.index()],
             );
+            assert!(
+                now >= was,
+                "L15: the points on the scored cards of {player:?} went from {was} to {now}"
+            );
+            assert_eq!(now, card_points(after, player));
+            assert_eq!(was, card_points(before, player));
             assert!(
                 after.scored(player).starts_with(before.scored(player)),
                 "L15: a card left the scored pile of {player:?}"
             );
-            // With that reading, a score changes in exactly two ways: up, by a scored card, or
-            // down by one coin value, by a spent coin.
+            // `scores()` is the card points plus the unspent coins (the bracketed number of
+            // R-33). It changes in exactly two ways: up, by a scored card, or down by one coin
+            // value, by a spent coin.
             let (was, now) = (
                 before.scores()[player.index()],
                 after.scores()[player.index()],

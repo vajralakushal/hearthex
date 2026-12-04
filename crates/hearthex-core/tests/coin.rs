@@ -1,4 +1,4 @@
-//! Spending a coin: `RULES.md` §4.4 and §9, rulings R-11, R-12, R-13, R-22, R-23, R-27 and R-28.
+//! Spending a coin: `RULES.md` §4.4 and §9, rulings R-11, R-12, R-13, R-22, R-23, R-27, R-28 and R-34.
 //!
 //! Each test starts from a hand-made position. Positions that sit in the middle of an ability are
 //! reached by playing real actions from a built position. After every action the tests run the
@@ -1079,6 +1079,47 @@ fn after_each_bottomed_card_the_player_is_still_bottoming_until_the_hand_is_down
     go(&mut state, &[bottom(2)]);
     assert_eq!(state.phase(), Phase::Score);
     assert_eq!(state.hand(One), cards(&[1, 11]));
+}
+
+#[test]
+fn r34_after_spending_a_coin_a_player_can_score_only_once_the_hand_is_back_to_two_or_fewer() {
+    // Card 1 is in hand and on the board, so it is scoreable until the coin is spent.
+    let mut state = deal(
+        red_red_green(score_phase()),
+        Two,
+        [&cards(&[1, 2]), &[]],
+        &cards(&[10, 11, 12]),
+    )
+    .build()
+    .unwrap();
+    assert!(state.legal_actions().contains(&Action::ScoreCard(card(1))));
+
+    go(&mut state, &[Action::SpendCoin]);
+    assert_eq!(state.hand(One).len(), 4);
+    for hand_size in [4, 3] {
+        assert_eq!(state.hand(One).len(), hand_size);
+        assert_eq!(state.phase(), Phase::Bottom);
+        assert!(
+            state
+                .legal_actions()
+                .iter()
+                .all(|action| matches!(action, Action::BottomCard(_))),
+            "with {hand_size} cards in hand only BottomCard is offered, not scoring or Done"
+        );
+        assert_rejected_and_unchanged(&state, Action::ScoreCard(card(1)));
+        assert_rejected_and_unchanged(&state, Action::Done);
+        go(&mut state, &[bottom(if hand_size == 4 { 10 } else { 11 })]);
+    }
+
+    assert_eq!(state.hand(One), cards(&[1, 2]));
+    assert_eq!(
+        state.phase(),
+        Phase::Score,
+        "back to 2 cards: scoring is open"
+    );
+    assert!(state.legal_actions().contains(&Action::ScoreCard(card(1))));
+    go(&mut state, &[Action::ScoreCard(card(1))]);
+    assert_eq!(state.scored(One), cards(&[1]));
 }
 
 #[test]
