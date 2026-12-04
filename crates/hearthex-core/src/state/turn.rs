@@ -1,7 +1,11 @@
 //! The turn: which actions are legal, and what each one does (`RULES.md` §4, §7 and §9).
 //!
-//! This covers a game with the Red, Navy, Purple and Green abilities and no coins, so it offers
-//! `Fire` only for those four colors and no `SpendCoin`, `BottomCard` or `PickToken`.
+//! This covers the whole turn: all six abilities and the coin.
+//!
+//! A coin (`RULES.md` §4.4) can interrupt any phase before REFRESH. `spend_coin` takes the coin and
+//! draws, and if the hand is then above the hand size the game moves to `Phase::Bottom`, remembering
+//! the interrupted phase in `bottom_return`. It touches nothing else, so when the last card is
+//! bottomed the game goes back to that phase with the ability's state as it was.
 //!
 //! Firing is shared by every ability. `firing` is the token whose ability is on offer or being
 //! used, `has_effect` says whether a color's ability has anything to act on, `can_fire` says
@@ -10,20 +14,20 @@
 //! carries on from that token's own position (§5.1).
 
 use super::{pull, GameState, StackFull};
-use crate::action::Action;
+use crate::action::{Action, ActionKind};
 use crate::data::components;
 use crate::geometry::neighbours;
-use crate::ids::{Color, SpaceId, SPACE_COUNT};
+use crate::ids::{CardId, Color, SpaceId, TokenKind, SPACE_COUNT};
 use crate::matcher::find_match;
 use crate::phase::Phase;
 use crate::token::TokenId;
 use std::array;
 
-/// Whether the ability of `color` exists yet. The Yellow and Sky pull requests delete this
-/// function, and with it every check of it below.
-fn is_implemented(color: Color) -> bool {
-    !matches!(color, Color::Yellow | Color::Sky)
-}
+/// How many tokens a Sky pulls, whatever the bag holds (`RULES.md` §5, R-16).
+const SKY_PULL: usize = 3;
+
+/// How many goal cards a coin draws, or as many as the deck has (`RULES.md` §4.4, R-12, R-27).
+const COIN_DRAW: usize = 2;
 
 /// `apply` was given an action that is not legal right now. The state was left as it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,11 +60,11 @@ impl GameState {
                 Action::Done,
             ) => true,
             (Phase::AfterPlace, Action::Fire(color)) => self.can_fire(color),
-            (Phase::GreenAbility, Action::Fire(color)) => {
-                is_implemented(color)
-                    && self
-                        .firing
-                        .is_some_and(|token| token.kind().colors().contains(&color))
+            (Phase::GreenAbility, Action::Fire(color)) => self
+                .firing
+                .is_some_and(|token| token.kind().colors().contains(&color)),
+            (Phase::SkyPick, Action::PickToken(kind)) => {
+                self.held.iter().any(|token| token.kind() == kind)
             }
             (Phase::RedSource, Action::Space(space)) => self
                 .firing_space()
@@ -90,20 +94,70 @@ impl GameState {
                 self.hand(self.to_move).contains(&card)
                     && find_match(card, &self.top_tokens()).is_some()
             }
+            (_, Action::SpendCoin) => self.can_spend_coin(),
+            (Phase::Bottom, Action::BottomCard(card)) => self.hand(self.to_move).contains(&card),
             _ => false,
         }
     }
 
+    /// Whether `SpendCoin` is legal (`RULES.md` §4.4): the phase offers it (every phase before
+    /// REFRESH, `Bottom` and `GameOver` excepted), the player to move has a coin (R-11), has not
+    /// spent one this turn (law L8), and the deck has a card to draw (R-28).
+    fn can_spend_coin(&self) -> bool {
+        self.phase.action_kinds().contains(&ActionKind::SpendCoin)
+            && self.coins[self.to_move.index()] > 0
+            && !self.coin_spent
+            && !self.deck.is_empty()
+    }
+
+    /// Spend a coin: it is counted as spent, and the player draws up to `COIN_DRAW` cards from the
+    /// top of the deck. If that takes the last card, the end is triggered (R-23). If the hand now
+    /// holds more than the hand size, the player must bottom the extra cards before anything else,
+    /// so the game moves to `Phase::Bottom` and remembers where to come back to. Otherwise the
+    /// game stays in the phase it was in.
+    fn spend_coin(&mut self) {
+        let player = self.to_move.index();
+        self.coins[player] -= 1;
+        self.coins_spent[player] += 1;
+        self.coin_spent = true;
+        let drawn = COIN_DRAW.min(self.deck.len());
+        self.hands[player].extend(self.deck.drain(..drawn));
+        if drawn > 0 && self.deck.is_empty() {
+            self.end_triggered = true;
+        }
+        if self.hands[player].len() > components().hand_size {
+            self.bottom_return = Some(self.phase);
+            self.phase = Phase::Bottom;
+        }
+    }
+
+    /// Put `card` from the hand on the very bottom of the deck. Once the hand is down to the hand
+    /// size, return to the phase the coin interrupted.
+    fn bottom_card(&mut self, card: CardId) -> Result<(), IllegalAction> {
+        let player = self.to_move.index();
+        let return_to = self.bottom_return.ok_or(IllegalAction)?;
+        let at = self.hands[player]
+            .iter()
+            .position(|&c| c == card)
+            .ok_or(IllegalAction)?;
+        self.hands[player].remove(at);
+        self.deck.push(card);
+        if self.hands[player].len() <= components().hand_size {
+            self.bottom_return = None;
+            self.phase = return_to;
+        }
+        Ok(())
+    }
+
     /// Whether `Fire(color)` is offered for the token just placed (`RULES.md` §5.3, R-20): it has
-    /// that color, it has not fired this turn (R-14), the ability exists, and it would do
-    /// something.
+    /// that color, it has not fired this turn (R-14), and it would do something.
     fn can_fire(&self, color: Color) -> bool {
         let Some(token) = self.firing else {
             return false;
         };
         let has_color = token.kind().colors().contains(&color);
         let unfired = !self.fired.contains(&token);
-        has_color && unfired && is_implemented(color) && self.has_effect(color)
+        has_color && unfired && self.has_effect(color)
     }
 
     /// Whether the ability of `color`, used by the token in `firing`, has something to act on
@@ -119,7 +173,7 @@ impl GameState {
             // fewer has nothing to swap, so Purple is not offered there.
             Color::Purple => self.board.iter().filter(|stack| !stack.is_empty()).count() >= 2,
             Color::Green => self.green_targets().next().is_some(),
-            Color::Yellow | Color::Sky => false,
+            Color::Yellow | Color::Sky => true,
         }
     }
 
@@ -142,17 +196,16 @@ impl GameState {
             .filter(|&source| self.navy_destinations(source).next().is_some())
     }
 
-    /// The occupied spaces touching the Green whose top token is unfired and has an ability that
-    /// exists (§5.1). What that ability could do is not asked (R-30).
+    /// The occupied spaces touching the Green whose top token is unfired (§5.1). What that token's
+    /// ability could do is not asked (R-30).
     fn green_targets(&self) -> impl Iterator<Item = SpaceId> + '_ {
         self.firing_space()
             .into_iter()
             .flat_map(move |space| self.occupied_neighbours(space))
             .filter(|&target| {
-                self.stack(target).top().is_some_and(|token| {
-                    !self.fired.contains(&token)
-                        && token.kind().colors().iter().any(|&c| is_implemented(c))
-                })
+                self.stack(target)
+                    .top()
+                    .is_some_and(|token| !self.fired.contains(&token))
             })
     }
 
@@ -161,16 +214,82 @@ impl GameState {
     /// the second case is a Green's target with nothing to do (R-30).
     fn use_ability(&mut self, color: Color) {
         let first_phase = match color {
-            Color::Red => Some(Phase::RedSource),
-            Color::Navy => Some(Phase::NavyFirstSource),
-            Color::Purple => Some(Phase::PurpleFirst),
-            Color::Green => Some(Phase::GreenTarget),
-            Color::Yellow | Color::Sky => None,
+            Color::Yellow => return self.pull_into_hand(),
+            Color::Sky => return self.pull_three_into_hand(),
+            Color::Red => Phase::RedSource,
+            Color::Navy => Phase::NavyFirstSource,
+            Color::Purple => Phase::PurpleFirst,
+            Color::Green => Phase::GreenTarget,
         };
-        match first_phase {
-            Some(phase) if self.has_effect(color) => self.phase = phase,
-            _ => self.start_scoring(),
+        if self.has_effect(color) {
+            self.phase = first_phase;
+        } else {
+            self.start_scoring();
         }
+    }
+
+    /// Pull one random token into hand, to be placed next. This is the turn's own pull and a
+    /// Yellow's pull alike. If the bag is empty, the extras go in first (`RULES.md` §7, R-32), and
+    /// later pulls in the same turn come from that same bag. Taking the last token from the bag
+    /// triggers the end (R-23). The end stays triggered whatever the bag holds afterwards.
+    fn pull_into_hand(&mut self) {
+        if self.bag.is_empty() {
+            self.bag.append(&mut self.extras);
+        }
+        assert!(
+            !self.bag.is_empty(),
+            "a pull found no token: the bag and the extras are both empty, which a real game cannot reach"
+        );
+        let token = pull(&mut self.rng, &mut self.bag);
+        self.held.push(token);
+        if self.bag.is_empty() {
+            self.end_triggered = true;
+        }
+        self.firing = None;
+        self.phase = Phase::Place;
+    }
+
+    /// A Sky's pull: three random tokens into hand, to be chosen from next (`RULES.md` §5, R-16).
+    /// If the bag holds fewer than three, the extras go in first, and that triggers the end by
+    /// itself (R-29), though the bag is not empty. If the bag holds exactly three, the pull takes
+    /// the last token and triggers the end (R-23), though two of the three go back. The three are
+    /// drawn one at a time, as every pull is.
+    fn pull_three_into_hand(&mut self) {
+        if self.bag.len() < SKY_PULL {
+            self.bag.append(&mut self.extras);
+            self.end_triggered = true;
+        }
+        assert!(
+            self.bag.len() >= SKY_PULL,
+            "a Sky found fewer than 3 tokens even with the extras in the bag, which a real game cannot reach"
+        );
+        for _ in 0..SKY_PULL {
+            let token = pull(&mut self.rng, &mut self.bag);
+            self.held.push(token);
+        }
+        if self.bag.is_empty() {
+            self.end_triggered = true;
+        }
+        self.firing = None;
+        self.phase = Phase::SkyPick;
+    }
+
+    /// Keep the lowest-numbered token of `kind` among the three in hand, and put the other two
+    /// back in the bag. The kept token is then placed.
+    fn keep_one_of(&mut self, kind: TokenKind) -> Result<(), IllegalAction> {
+        let kept = self
+            .held
+            .iter()
+            .copied()
+            .filter(|token| token.kind() == kind)
+            .min()
+            .ok_or(IllegalAction)?;
+        self.bag
+            .extend(self.held.drain(..).filter(|&token| token != kept));
+        self.held.push(kept);
+        self.sky_placing = true;
+        self.phase = Phase::Place;
+        Ok(())
     }
 
     /// Take the top token off the stack in `source`, put it on top of `destination`, and forget
@@ -228,23 +347,23 @@ impl GameState {
             return Err(IllegalAction);
         }
         match (self.phase, action) {
-            (Phase::TurnStart, Action::Pull) => {
-                let token = pull(&mut self.rng, &mut self.bag);
-                self.held.push(token);
-                if self.bag.is_empty() {
-                    self.end_triggered = true;
-                }
-                self.phase = Phase::Place;
-            }
+            (Phase::TurnStart, Action::Pull) => self.pull_into_hand(),
             (Phase::Place, Action::Space(space)) => {
                 let token = *self.held.last().ok_or(IllegalAction)?;
                 self.board[space.index()]
                     .push(token)
                     .map_err(|StackFull| IllegalAction)?;
                 self.held.pop();
-                self.firing = Some(token);
-                self.phase = Phase::AfterPlace;
+                if self.sky_placing {
+                    // The token a Sky kept is not fired, and nothing else is on offer to fire.
+                    self.sky_placing = false;
+                    self.start_scoring();
+                } else {
+                    self.firing = Some(token);
+                    self.phase = Phase::AfterPlace;
+                }
             }
+            (Phase::SkyPick, Action::PickToken(kind)) => self.keep_one_of(kind)?,
             (Phase::AfterPlace, Action::Done) => self.start_scoring(),
             (Phase::AfterPlace, Action::Fire(color)) => {
                 let token = self.firing.ok_or(IllegalAction)?;
@@ -304,8 +423,11 @@ impl GameState {
                 self.hands[player].remove(at);
                 self.scored[player].push(card);
             }
+            (_, Action::SpendCoin) => self.spend_coin(),
+            (Phase::Bottom, Action::BottomCard(card)) => self.bottom_card(card)?,
             (Phase::Score, Action::Done) => {
                 self.fired.clear();
+                self.coin_spent = false;
                 self.refresh();
                 self.to_move = self.to_move.other();
                 self.phase = if self.end_triggered {

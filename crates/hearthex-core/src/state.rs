@@ -82,9 +82,12 @@ pub struct GameState {
     /// Indexed by [`SpaceId::index`].
     board: [Stack; SPACE_COUNT],
     bag: Vec<TokenId>,
-    /// Set aside at setup, used only if the bag runs out (`RULES.md` §7).
+    /// Set aside at setup, used only if the bag runs out (`RULES.md` §7). A pull that finds the
+    /// bag empty, or a Sky that finds fewer than 3 in the bag, moves all of them into the bag at
+    /// once, so this is either 6 tokens or none.
     extras: Vec<TokenId>,
-    /// Pulled but not yet placed.
+    /// Pulled but not yet placed: the turn's pull, a Yellow's, a Sky's three while it is to
+    /// pick, or the one token a Sky kept.
     held: Vec<TokenId>,
     /// Top card first.
     deck: Vec<CardId>,
@@ -108,6 +111,16 @@ pub struct GameState {
     /// The token a Navy moved first, from its first destination until the turn goes to scoring.
     /// The second move may not take it again (R-17).
     navy_moved: Option<TokenId>,
+    /// A Sky kept a token and it is still to be placed. Placing it goes straight to scoring: it is
+    /// not fired and not on offer to fire (R-16).
+    sky_placing: bool,
+    /// The player to move has spent a coin in the turn in progress (R-11, law L8). Cleared when the
+    /// turn passes, so the opponent's last chance is a turn of its own (R-22).
+    coin_spent: bool,
+    /// The phase a coin interrupted, while the player is putting cards on the bottom of the deck
+    /// (`Phase::Bottom`). `None` in every other phase. Everything else the interrupted ability
+    /// holds (`held`, `firing`, `source`, `navy_moved`, `sky_placing`) stays as it was.
+    bottom_return: Option<Phase>,
     /// The last token was pulled or the last goal card was drawn (`RULES.md` §7, R-23). The
     /// player to move finishes their turn, then the opponent gets the last chance.
     end_triggered: bool,
@@ -187,6 +200,9 @@ impl GameState {
             firing: None,
             source: None,
             navy_moved: None,
+            sky_placing: false,
+            coin_spent: false,
+            bottom_return: None,
             end_triggered: false,
             rng,
         }
