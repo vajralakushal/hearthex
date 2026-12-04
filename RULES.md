@@ -1,6 +1,6 @@
-# Hearthex — RULES.md (base game, v1.2)
+# Hearthex — RULES.md (base game, v1.3)
 
-**Status:** final. Rulings R-01 to R-26 decided by Kushal on 2026-12-02; R-27 to R-34 added 2026-12-03. This file is now the source of truth; the
+**Status:** final. Rulings R-01 to R-26 decided by Kushal on 2026-12-02; R-27 to R-34 added 2026-12-03; R-35 added 2026-12-04. This file is now the source of truth; the
 review doc it came from is archived. Change rules only by adding a dated entry to §10 and bumping
 `rules_version` in `data/components.toml`.
 
@@ -106,6 +106,8 @@ A turn has three phases in order: PLAY → SCORE → REFRESH.
 
 ### 4.3 REFRESH
 - Draw goal cards until the hand holds 2. A hand that already holds 2 draws nothing.
+- REFRESH draws whatever is on top of the deck, including a card the player put on the bottom with a coin
+  earlier. [R-35]
 - The turn passes to the opponent.
 
 ### 4.4 Spending a coin
@@ -127,8 +129,9 @@ When a coin can be spent (R-11 walkthrough):
 3. Between steps of an ability: between Navy's two moves, or between links of a Green chain.
 4. During SCORE: score card A, spend the coin, then score a newly drawn card that already matches.
    (Hold 1 → draw 2 → hold 3 → bottom 1 → hold 2.) [R-27]
-5. If the coin draws the last card in the deck, the game end triggers; the player finishes the turn and
-   REFRESH draws nothing.
+5. If the coin draws the last card in the deck, the game end triggers; the player finishes the turn. REFRESH
+   draws nothing unless the player bottomed a card and then scored: the deck then holds the bottomed cards,
+   and REFRESH may draw one back. [R-35]
 6. If the deck has only 1 card: draw 1, bottom 1, keep 2.
 7. Never on the opponent's turn.
 8. Never with an empty deck. This can only come up on the last chance, after a REFRESH drew the last card. [R-28]
@@ -313,3 +316,4 @@ written in the review.
 | R-32 | Chains on the final turn (2026-12-03) | Permitted. After the last token is pulled, a fired Yellow or Sky pulls from the bag refilled with the 6 extras, and a Yellow pulled from there may fire and pull again from the same bag. The game ends after this turn. | The chain should be permitted. The player can fire a yellow if it is the last token drawn from the bag; it will end the game but only AFTER the player can place the 6 initial discarded tokens (one of each color) into the bag to pick one to play (if they pick a yellow again, permit them to draw again from the same bag, otherwise, the game is over after placing and scoring and possibly using a coin). Same with the sky |
 | R-33 | When coins count as points (2026-12-03) | Only at game end. During the game a player's score is the points on their scored cards. Both players see each score as `6(7)`: card points, then in brackets the total with unspent coins. | How about we don't "count" the coins as points until the end? We can leave it as a 6(7) notation like catan does when players have victory points as development cards. Let both players see this though. |
 | R-34 | Scoring after a coin (2026-12-03) | Only after the player has bottomed down to 2 cards or fewer. | Players can only score after a coin if they have discarded relevant cards and have at most two cards in their hand. |
+| R-35 | REFRESH and bottomed cards (2026-12-04) | REFRESH may draw back a card the player bottomed. This arises when a coin draws the last card, the player bottoms a card, then scores, so the hand is below 2 and the deck holds only bottomed cards. The game end has already triggered. | Yes, a refresh may draw a bottomed card back. |
