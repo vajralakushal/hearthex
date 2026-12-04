@@ -1,7 +1,7 @@
 # Base-game components. Names follow R-01: colors, not the rulebook's food/object names.
 
 game = "Hearthex"
-rules_version = "1.1"
+rules_version = "1.2"
 
 [colors]
 # color = ability (R-03 confirmed by Kushal)
