@@ -1,7 +1,7 @@
 //! The turn: which actions are legal, and what each one does (`RULES.md` §4, §7 and §9).
 //!
-//! This covers a game with the Red, Navy, Purple and Green abilities and no coins, so it offers
-//! `Fire` only for those four colors and no `SpendCoin`, `BottomCard` or `PickToken`.
+//! This covers a game with the Yellow, Red, Navy, Purple and Green abilities and no coins, so it
+//! offers `Fire` only for those five colors and no `SpendCoin`, `BottomCard` or `PickToken`.
 //!
 //! Firing is shared by every ability. `firing` is the token whose ability is on offer or being
 //! used, `has_effect` says whether a color's ability has anything to act on, `can_fire` says
@@ -19,10 +19,10 @@ use crate::phase::Phase;
 use crate::token::TokenId;
 use std::array;
 
-/// Whether the ability of `color` exists yet. The Yellow and Sky pull requests delete this
-/// function, and with it every check of it below.
+/// Whether the ability of `color` exists yet. The Sky pull request deletes this function, and
+/// with it every check of it below.
 fn is_implemented(color: Color) -> bool {
-    !matches!(color, Color::Yellow | Color::Sky)
+    color != Color::Sky
 }
 
 /// `apply` was given an action that is not legal right now. The state was left as it was.
@@ -119,7 +119,8 @@ impl GameState {
             // fewer has nothing to swap, so Purple is not offered there.
             Color::Purple => self.board.iter().filter(|stack| !stack.is_empty()).count() >= 2,
             Color::Green => self.green_targets().next().is_some(),
-            Color::Yellow | Color::Sky => false,
+            Color::Yellow => true,
+            Color::Sky => false,
         }
     }
 
@@ -161,16 +162,38 @@ impl GameState {
     /// the second case is a Green's target with nothing to do (R-30).
     fn use_ability(&mut self, color: Color) {
         let first_phase = match color {
+            Color::Yellow => return self.pull_into_hand(),
             Color::Red => Some(Phase::RedSource),
             Color::Navy => Some(Phase::NavyFirstSource),
             Color::Purple => Some(Phase::PurpleFirst),
             Color::Green => Some(Phase::GreenTarget),
-            Color::Yellow | Color::Sky => None,
+            Color::Sky => None,
         };
         match first_phase {
             Some(phase) if self.has_effect(color) => self.phase = phase,
             _ => self.start_scoring(),
         }
+    }
+
+    /// Pull one random token into hand, to be placed next. This is the turn's own pull and a
+    /// Yellow's pull alike. If the bag is empty, the extras go in first (`RULES.md` §7, R-32), and
+    /// later pulls in the same turn come from that same bag. Taking the last token from the bag
+    /// triggers the end (R-23). The end stays triggered whatever the bag holds afterwards.
+    fn pull_into_hand(&mut self) {
+        if self.bag.is_empty() {
+            self.bag.append(&mut self.extras);
+        }
+        assert!(
+            !self.bag.is_empty(),
+            "a pull found no token: the bag and the extras are both empty, which a real game cannot reach"
+        );
+        let token = pull(&mut self.rng, &mut self.bag);
+        self.held.push(token);
+        if self.bag.is_empty() {
+            self.end_triggered = true;
+        }
+        self.firing = None;
+        self.phase = Phase::Place;
     }
 
     /// Take the top token off the stack in `source`, put it on top of `destination`, and forget
@@ -228,14 +251,7 @@ impl GameState {
             return Err(IllegalAction);
         }
         match (self.phase, action) {
-            (Phase::TurnStart, Action::Pull) => {
-                let token = pull(&mut self.rng, &mut self.bag);
-                self.held.push(token);
-                if self.bag.is_empty() {
-                    self.end_triggered = true;
-                }
-                self.phase = Phase::Place;
-            }
+            (Phase::TurnStart, Action::Pull) => self.pull_into_hand(),
             (Phase::Place, Action::Space(space)) => {
                 let token = *self.held.last().ok_or(IllegalAction)?;
                 self.board[space.index()]

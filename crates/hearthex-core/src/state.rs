@@ -82,9 +82,10 @@ pub struct GameState {
     /// Indexed by [`SpaceId::index`].
     board: [Stack; SPACE_COUNT],
     bag: Vec<TokenId>,
-    /// Set aside at setup, used only if the bag runs out (`RULES.md` §7).
+    /// Set aside at setup, used only if the bag runs out (`RULES.md` §7). A pull that finds the
+    /// bag empty moves all of them into the bag at once, so this is either 6 tokens or none.
     extras: Vec<TokenId>,
-    /// Pulled but not yet placed.
+    /// Pulled but not yet placed: the turn's pull, or a Yellow's.
     held: Vec<TokenId>,
     /// Top card first.
     deck: Vec<CardId>,

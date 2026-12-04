@@ -15,12 +15,17 @@
 
 use crate::naive_matcher::{naive_match, naive_touch};
 use hearthex_core::{
-    components, goal_card, Action, Color, GameState, Phase, Player, SpaceId, TokenId, TopTokens,
-    SPACE_COUNT,
+    components, goal_card, Action, Color, GameState, Phase, Player, SpaceId, TokenId, TokenKind,
+    TopTokens, SPACE_COUNT,
 };
 
 /// Law L12 allows this many turns: the bag holds 30 tokens and every turn pulls at least one.
+/// A game can be shorter, because a Yellow's pulls take tokens too.
 const MOST_TURNS: usize = 30;
+
+/// The bag and the extras as a game is set up (`RULES.md` §3). The checker counts from here.
+const BAG_AT_SETUP: usize = 30;
+const EXTRAS_AT_SETUP: usize = 6;
 
 /// Which end-of-game trigger fired.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +50,18 @@ pub struct GameReport {
     pub red_onto_firing: usize,
     /// `ScoreCard` actions on a turn in which a Red moved a token.
     pub scored_after_red_move: usize,
+    /// `Fire(Yellow)` taken right after placing a token.
+    pub fire_yellows: usize,
+    /// Yellows fired by a Green: the target was a solid Yellow, or a hybrid whose Yellow was chosen.
+    pub yellows_by_green: usize,
+    /// Turns in which Yellows pulled two or more tokens (a Yellow chain).
+    pub yellow_chain_turns: usize,
+    /// The most tokens pulled in one turn, the turn's own pull included.
+    pub most_pulls_in_turn: usize,
+    /// The extras went into the bag during this game.
+    pub extras_entered: bool,
+    /// A Yellow's pull, not the turn's own, took the last token from the bag.
+    pub ended_by_a_yellow_pull: bool,
     /// `Fire(Navy)`, `Fire(Purple)` and `Fire(Green)` taken right after placing a token.
     pub fire_navys: usize,
     pub fire_purples: usize,
@@ -95,19 +112,35 @@ pub fn top_tokens(state: &GameState) -> TopTokens {
     })
 }
 
-/// Checks that hold in every state: L5, L11, L13 and the end-trigger bookkeeping.
+/// Whether `action` pulls a token, worked out from the state before it: the turn's own `Pull`,
+/// a `Fire(Yellow)` right after placing, a Yellow chosen from a hybrid a Green targeted, or a
+/// Green targeting a solid Yellow (a solid token fires at once).
+fn is_pull(before: &GameState, action: Action) -> bool {
+    match (before.phase(), action) {
+        (Phase::TurnStart, Action::Pull) => true,
+        (Phase::AfterPlace | Phase::GreenAbility, Action::Fire(Color::Yellow)) => true,
+        (Phase::GreenTarget, Action::Space(target)) => {
+            top_of(before, target.index()).map(|token| token.kind())
+                == Some(TokenKind::solid(Color::Yellow))
+        }
+        _ => false,
+    }
+}
+
+/// Checks that hold in every state: L5, L11, L13, the tokens in hand and the extras, and what
+/// each phase offers.
 pub fn check_state(state: &GameState) {
     check_l5_stack_limit(state);
     check_l11_legal_moves(state);
     check_l13_score_is_the_sum(state);
-    check_end_trigger_matches_the_state(state);
+    check_tokens_in_hand_and_extras(state);
     check_ability_offers(state);
 }
 
-/// Yellow and Sky have no ability yet. The Yellow and Sky pull requests delete this function and
-/// every use of it. It is written out here on purpose, apart from the engine's own list.
+/// Sky has no ability yet. The Sky pull request deletes this function and every use of it. It is
+/// written out here on purpose, apart from the engine's own list.
 fn available(color: Color) -> bool {
-    !matches!(color, Color::Yellow | Color::Sky)
+    color != Color::Sky
 }
 
 fn top_of(state: &GameState, space: usize) -> Option<TokenId> {
@@ -164,7 +197,8 @@ fn has_target(state: &GameState, token: TokenId, color: Color) -> bool {
         Color::Navy => !navy_sources(state, space, None).is_empty(),
         Color::Purple => occupied_count(state) >= 2,
         Color::Green => !green_targets(state, space).is_empty(),
-        Color::Yellow | Color::Sky => false,
+        Color::Yellow => true,
+        Color::Sky => false,
     }
 }
 
@@ -190,6 +224,14 @@ fn check_ability_offers(state: &GameState) {
         );
     };
     match state.phase() {
+        Phase::Place => {
+            let expected: Vec<usize> = (0..SPACE_COUNT).filter(|&i| height(state, i) < 3).collect();
+            assert_eq!(
+                offered_spaces, expected,
+                "the places for a pulled token are not every space with room"
+            );
+            only_spaces("Place");
+        }
         Phase::AfterPlace => {
             let token = state.firing().expect("after placing, a token may fire");
             let mut colors: Vec<Color> = token.kind().colors().to_vec();
@@ -375,21 +417,26 @@ pub fn check_l13_score_is_the_sum(state: &GameState) {
     }
 }
 
-/// The end trigger is set exactly when the bag or the deck is empty (no ability puts tokens
-/// back yet, and no coin moves cards), and the extras are never touched.
-fn check_end_trigger_matches_the_state(state: &GameState) {
+/// L1 mid-turn, for what a single state can show: a token is in hand exactly while it waits to
+/// be placed (the turn's pull or a Yellow's pull), and the extras are either all there or all
+/// moved into the bag, which only happens once the end has been triggered. Where the extras
+/// should be, and when the end should trigger, is judged by [`GameChecker`], which counts.
+fn check_tokens_in_hand_and_extras(state: &GameState) {
+    let in_hand = state.held().len();
     assert_eq!(
-        state.end_triggered(),
-        state.bag().is_empty()
-            || state.deck().is_empty()
-            || state.phase() == Phase::LastChance
-            || state.phase() == Phase::GameOver,
-        "the end trigger does not match the bag, the deck and the phase"
+        in_hand,
+        usize::from(state.phase() == Phase::Place),
+        "L1: {in_hand} tokens are in hand in phase {:?}",
+        state.phase()
     );
-    assert_eq!(
-        state.extras().len(),
-        6,
-        "the extras were used without any ability"
+    let extras = state.extras().len();
+    assert!(
+        extras == EXTRAS_AT_SETUP || extras == 0,
+        "the extras were split: {extras} are left"
+    );
+    assert!(
+        extras == EXTRAS_AT_SETUP || state.end_triggered(),
+        "the extras went into the bag before the end was triggered"
     );
 }
 
@@ -398,6 +445,20 @@ fn check_end_trigger_matches_the_state(state: &GameState) {
 pub struct GameChecker {
     turns: usize,
     pulls_this_turn: usize,
+    yellow_pulls_this_turn: usize,
+    most_pulls_in_turn: usize,
+    /// Where the checker believes the tokens are: the bag and the extras. Counted here from
+    /// every pull, apart from the engine, and compared with the engine after every action.
+    bag_and_extras: Option<(usize, usize)>,
+    extras_entered: bool,
+    /// The checker's own view of the end: a pull has emptied the bag.
+    bag_emptied: bool,
+    /// The turn in which the end was first triggered.
+    trigger_turn: Option<usize>,
+    ended_by_a_yellow_pull: bool,
+    fire_yellows: usize,
+    yellows_by_green: usize,
+    yellow_chain_turns: usize,
     actions: usize,
     score_cards: usize,
     last_chance_score_cards: usize,
@@ -431,6 +492,8 @@ impl GameChecker {
         let mover = before.to_move();
         self.check_l6_board_changes(before, action, after);
         self.check_abilities(before, action, after);
+        let pulls = is_pull(before, action);
+        self.check_pulls(before, action, after, pulls);
         if after.phase() == Phase::NavySecondSource {
             self.check_navy_second_offers(after);
         }
@@ -439,6 +502,7 @@ impl GameChecker {
         if before.phase() == Phase::TurnStart {
             self.turns += 1;
             self.pulls_this_turn = 0;
+            self.yellow_pulls_this_turn = 0;
             assert_eq!(action, Action::Pull, "L12: a turn must begin with a pull");
             assert!(
                 after.bag().len() < before.bag().len(),
@@ -454,8 +518,17 @@ impl GameChecker {
                 self.turns
             );
         }
-        if action == Action::Pull {
+        if pulls {
             self.pulls_this_turn += 1;
+            self.most_pulls_in_turn = self.most_pulls_in_turn.max(self.pulls_this_turn);
+            if action != Action::Pull {
+                self.yellow_pulls_this_turn += 1;
+                if self.yellow_pulls_this_turn == 2 {
+                    self.yellow_chain_turns += 1;
+                }
+                // A Green chain stops where a pull starts: the pulled token begins a new one.
+                self.green_links = 0;
+            }
         }
 
         // The turn ends with REFRESH, when Done is chosen in the score phase.
@@ -496,6 +569,7 @@ impl GameChecker {
         // Which trigger ended the game, the first time it fires.
         if !before.end_triggered() && after.end_triggered() {
             assert!(self.trigger.is_none());
+            self.trigger_turn = Some(self.turns);
             self.trigger = Some(match (after.bag().is_empty(), after.deck().is_empty()) {
                 (true, false) => Trigger::Bag,
                 (false, true) => Trigger::Deck,
@@ -615,9 +689,8 @@ impl GameChecker {
                     Color::Navy => self.fire_navys += 1,
                     Color::Purple => self.fire_purples += 1,
                     Color::Green => self.fire_greens += 1,
-                    Color::Yellow | Color::Sky => {
-                        panic!("{color:?} was fired, but it has no ability yet")
-                    }
+                    Color::Yellow => self.fire_yellows += 1,
+                    Color::Sky => panic!("{color:?} was fired, but it has no ability yet"),
                 }
             }
             (Phase::GreenTarget, Action::Space(target)) => {
@@ -636,6 +709,9 @@ impl GameChecker {
                     "L9: {token:?} was fired twice in one turn"
                 );
                 self.fired.push(token);
+                if token.kind() == TokenKind::solid(Color::Yellow) {
+                    self.yellows_by_green += 1;
+                }
                 self.green_links += 1;
                 self.longest_green_chain = self.longest_green_chain.max(self.green_links);
                 if self.green_links == 2 {
@@ -645,8 +721,11 @@ impl GameChecker {
                     self.green_fires_with_nothing += 1;
                 }
             }
-            (Phase::GreenAbility, Action::Fire(_)) => {
+            (Phase::GreenAbility, Action::Fire(color)) => {
                 self.hybrid_choices += 1;
+                if color == Color::Yellow {
+                    self.yellows_by_green += 1;
+                }
                 if after.phase() == Phase::Score {
                     self.green_fires_with_nothing += 1;
                 }
@@ -710,6 +789,83 @@ impl GameChecker {
         }
     }
 
+    /// The pull bookkeeping. The checker counts the bag and the extras itself: a pull while the
+    /// bag is empty moves all the extras in first (R-32), and a pull that takes the last token
+    /// from the bag triggers the end (R-23). The engine must agree after every action.
+    fn check_pulls(&mut self, before: &GameState, action: Action, after: &GameState, pulls: bool) {
+        let (mut bag, mut extras) = *self.bag_and_extras.get_or_insert_with(|| {
+            assert_eq!(
+                before.bag().len(),
+                BAG_AT_SETUP,
+                "the game starts with 30 in the bag"
+            );
+            assert_eq!(before.extras().len(), EXTRAS_AT_SETUP);
+            (BAG_AT_SETUP, EXTRAS_AT_SETUP)
+        });
+
+        if pulls {
+            let from = if bag == 0 {
+                before.extras()
+            } else {
+                before.bag()
+            };
+            if bag == 0 {
+                assert!(extras > 0, "a pull found no token anywhere");
+                bag = extras;
+                extras = 0;
+                self.extras_entered = true;
+            }
+            bag -= 1;
+            if bag == 0 {
+                self.bag_emptied = true;
+                self.ended_by_a_yellow_pull |= action != Action::Pull;
+            }
+            // The pulled token is the one in hand, taken from where the checker says it was.
+            assert!(before.held().is_empty(), "a pull while a token is in hand");
+            assert_eq!(
+                after.held().len(),
+                1,
+                "a pull puts exactly one token in hand"
+            );
+            assert!(
+                from.contains(&after.held()[0]),
+                "the pulled token did not come from the bag (or the extras, if the bag was empty)"
+            );
+            assert_eq!(after.phase(), Phase::Place, "a pulled token must be placed");
+        } else {
+            assert_ne!(
+                after.phase(),
+                Phase::Place,
+                "a token was pulled without a pull"
+            );
+        }
+        self.bag_and_extras = Some((bag, extras));
+
+        assert_eq!(
+            after.bag().len(),
+            bag,
+            "the bag holds a different number than counted"
+        );
+        assert_eq!(
+            after.extras().len(),
+            extras,
+            "the extras are not where they were counted"
+        );
+        assert_eq!(
+            after.end_triggered(),
+            self.bag_emptied
+                || after.deck().is_empty()
+                || after.phase() == Phase::LastChance
+                || after.phase() == Phase::GameOver,
+            "the end trigger does not match the pulls counted, the deck and the phase"
+        );
+        if self.bag_emptied && !before.end_triggered() {
+            // The pull that emptied the bag triggered the end in the same step.
+            assert!(after.end_triggered());
+            assert!(pulls, "the bag was emptied without a pull");
+        }
+    }
+
     /// What `NavySecondSource` offers: the adjacent top tokens that can move, except the one
     /// that moved first, then `Done`.
     fn check_navy_second_offers(&self, state: &GameState) {
@@ -735,8 +891,21 @@ impl GameChecker {
             "L12: the game took {} turns",
             self.turns
         );
+        // L12: the turn in which the end was triggered, the one in which the bag first became
+        // empty if the bag did it, is the last full turn.
+        assert_eq!(
+            Some(self.turns),
+            self.trigger_turn,
+            "L12: the game ran past the turn that triggered the end"
+        );
         GameReport {
             turns: self.turns,
+            fire_yellows: self.fire_yellows,
+            yellows_by_green: self.yellows_by_green,
+            yellow_chain_turns: self.yellow_chain_turns,
+            most_pulls_in_turn: self.most_pulls_in_turn,
+            extras_entered: self.extras_entered,
+            ended_by_a_yellow_pull: self.ended_by_a_yellow_pull,
             actions: self.actions,
             score_cards: self.score_cards,
             last_chance_score_cards: self.last_chance_score_cards,
