@@ -1,4 +1,4 @@
-# Hearthex — LAWS.md: invariants the engine must never break (v1.0)
+# Hearthex — LAWS.md: invariants the engine must never break (v1.1)
 
 Each law becomes a property test, run over many random games (target: 100,000 per CI run once the engine is
 fast enough). Kushal approves the wording; agents write the tests. If an agent thinks a law is wrong, it raises
@@ -25,7 +25,7 @@ a question and never edits a law to make a test pass.
 ## Scoring
 - **L13 Score = sum:** each final score equals points on scored cards + unspent coins.
 - **L14 Score is earned:** a card enters a scored pile only if its pattern matched the board at that moment, re-verified by a checker independent of the scorer.
-- **L15 Score never decreases** during a game.
+- **L15 Score never decreases** during a game. The score during a game is the points on scored cards; unspent coins are added only at game end (RULES.md R-33), so spending a coin does not lower it.
 
 ## Determinism and information
 - **L16 Replay:** a seed plus the list of actions reproduces the exact same game on every build (native, WASM, Python).

@@ -1,6 +1,6 @@
-# Hearthex — RULES.md (base game, v1.1)
+# Hearthex — RULES.md (base game, v1.2)
 
-**Status:** final. Rulings R-01 to R-26 decided by Kushal on 2026-12-02; R-27 to R-32 added 2026-12-03. This file is now the source of truth; the
+**Status:** final. Rulings R-01 to R-26 decided by Kushal on 2026-12-02; R-27 to R-34 added 2026-12-03. This file is now the source of truth; the
 review doc it came from is archived. Change rules only by adding a dated entry to §10 and bumping
 `rules_version` in `data/components.toml`.
 
@@ -112,10 +112,13 @@ A turn has three phases in order: PLAY → SCORE → REFRESH.
 - Once per turn, at any moment before REFRESH. [R-11]
 - Effect: discard the coin, draw 2 goal cards (or as many as the deck has), then put every card above 2 in
   hand on the bottom of the deck, choosing which cards and in what order. No reshuffle. [R-12, R-27]
+- Nothing else can happen until the hand is back to 2 cards or fewer. In particular the player cannot score a
+  card while holding more than 2. [R-34]
 - A player holding 2 cards draws 2 and bottoms 2. A player who has already scored this turn holds fewer and
   bottoms fewer: holding 1, draw 2 and bottom 1; holding 0, draw 2 and bottom none. [R-27]
 - A coin cannot be spent while the deck is empty: there is nothing to draw. [R-28]
-- Each unspent coin is worth 1 point at game end.
+- Each unspent coin is worth 1 point at game end. Coins are not part of a player's score during the game.
+  [R-33]
 - There is no other way to discard goal cards. [R-13]
 
 When a coin can be spent (R-11 walkthrough):
@@ -214,6 +217,9 @@ this turn. [R-30]
 - Last chance: after the final turn, the opponent may score and may spend a coin (if they have one), in either
   order. [R-22]
 - Final score: points on scored cards + 1 per unspent coin.
+- During the game a player's score is the points on their scored cards only. The game shows each score as
+  `6(7)`: 6 points on scored cards, and 7 if the game ended now with the coins the player still holds. Spending
+  a coin lowers the number in brackets and never the score. [R-33]
 - Tiebreak: more scored cards wins; if still tied, it's a shared win.
 
 ---
@@ -228,6 +234,7 @@ against bots that remember perfectly. [R-10]
 | Board, every stack's full contents | Both | Board; hover a stack to see what's under the top |
 | Both scored piles (every card) | Both | Expandable "Scored cards" panel per player |
 | Coins left, coin spent this turn | Both | |
+| Each player's score and what it would be with their unspent coins | Both | Shown as `6(7)` [R-33] |
 | Opponent's hand size | Both | |
 | Bag contents (color counts) | Both | Deducible from setup + all placements, so shown directly |
 | Goal cards not yet seen | Both | "Cards remaining" = 42 − own hand − both scored piles − cards this player bottomed |
@@ -304,3 +311,5 @@ written in the review.
 | R-30 | What "would have an effect" means (2026-12-03) | §5.3 table. Green may fire a neighbour whose ability has no legal target. Purple may swap two tokens of the same color. | Green can choose to do that if that is the player's prerogative. Purple can indeed swap two tokens of the same color, but I see no reason a "rational" player would do so. |
 | R-31 | Shape of mixed lines (2026-12-03) | Always AAB, odd color at an end. Replaces the "in the middle" wording in the R-09 note; the R-09 ruling itself stands. | R-09 is wrong then; scoring cards are always in an AAB pattern |
 | R-32 | Chains on the final turn (2026-12-03) | Permitted. After the last token is pulled, a fired Yellow or Sky pulls from the bag refilled with the 6 extras, and a Yellow pulled from there may fire and pull again from the same bag. The game ends after this turn. | The chain should be permitted. The player can fire a yellow if it is the last token drawn from the bag; it will end the game but only AFTER the player can place the 6 initial discarded tokens (one of each color) into the bag to pick one to play (if they pick a yellow again, permit them to draw again from the same bag, otherwise, the game is over after placing and scoring and possibly using a coin). Same with the sky |
+| R-33 | When coins count as points (2026-12-03) | Only at game end. During the game a player's score is the points on their scored cards. Both players see each score as `6(7)`: card points, then in brackets the total with unspent coins. | How about we don't "count" the coins as points until the end? We can leave it as a 6(7) notation like catan does when players have victory points as development cards. Let both players see this though. |
+| R-34 | Scoring after a coin (2026-12-03) | Only after the player has bottomed down to 2 cards or fewer. | Players can only score after a coin if they have discarded relevant cards and have at most two cards in their hand. |
