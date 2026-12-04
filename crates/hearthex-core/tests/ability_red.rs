@@ -106,10 +106,12 @@ fn the_yellow_red_hybrid_offers_only_fire_red() {
 }
 
 #[test]
-fn the_red_green_hybrid_offers_only_fire_red() {
+fn the_red_green_hybrid_offers_fire_red_and_fire_green() {
     let state = after_placing(hybrid(RED_GREEN), at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-    assert_eq!(fire_actions(&state), [Action::Fire(Red)]);
-    assert_rejected_and_unchanged(&state, Action::Fire(Green));
+    assert_eq!(
+        fire_actions(&state),
+        [Action::Fire(Red), Action::Fire(Green)]
+    );
 }
 
 #[test]
@@ -121,7 +123,7 @@ fn no_color_but_red_is_offered_for_a_red_token() {
 }
 
 #[test]
-fn a_token_without_red_offers_no_fire_even_with_neighbours() {
+fn a_token_without_red_never_offers_fire_red() {
     let without_red = [
         solid(Yellow),
         solid(Sky),
@@ -135,7 +137,7 @@ fn a_token_without_red_offers_no_fire_even_with_neighbours() {
     ];
     for kind in without_red {
         let state = after_placing(kind, at(0, 0), &[(at(1, 0), &[solid(Navy)])]);
-        assert_eq!(state.legal_actions(), [Action::Done], "{kind:?}");
+        assert_rejected_and_unchanged(&state, Action::Fire(Red));
     }
 }
 

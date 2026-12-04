@@ -7,7 +7,8 @@
 //! both after every action of a game.
 //!
 //! These read a `GameState` through its public accessors only. Law L14 uses the naive matcher
-//! and never `find_match`.
+//! and never `find_match`. What each ability phase should offer is worked out here from the board
+//! alone, with the naive geometry, and never by asking the engine.
 //!
 //! Declared with `#[path = "common/turn_laws.rs"] mod turn_laws;`, next to
 //! `#[path = "common/naive_matcher.rs"] mod naive_matcher;`.
@@ -44,6 +45,22 @@ pub struct GameReport {
     pub red_onto_firing: usize,
     /// `ScoreCard` actions on a turn in which a Red moved a token.
     pub scored_after_red_move: usize,
+    /// `Fire(Navy)`, `Fire(Purple)` and `Fire(Green)` taken right after placing a token.
+    pub fire_navys: usize,
+    pub fire_purples: usize,
+    pub fire_greens: usize,
+    /// Navy second moves, and those that moved the token the first move uncovered.
+    pub navy_second_moves: usize,
+    pub navy_second_uncovered: usize,
+    /// Turns in which a Green chain fired a second token (two target choices in one turn).
+    pub green_chains_of_two: usize,
+    /// The longest run of Green target choices in one turn.
+    pub longest_green_chain: usize,
+    /// `Fire(color)` choices of a hybrid a Green had targeted.
+    pub hybrid_choices: usize,
+    /// Green fires that did nothing: the fired token had nothing to act on, so the turn went on
+    /// to scoring (R-30).
+    pub green_fires_with_nothing: usize,
 }
 
 /// The tokens on every space, bottom to top, read through the public accessors.
@@ -84,14 +101,79 @@ pub fn check_state(state: &GameState) {
     check_l11_legal_moves(state);
     check_l13_score_is_the_sum(state);
     check_end_trigger_matches_the_state(state);
-    check_red_offers(state);
+    check_ability_offers(state);
 }
 
-/// What `Fire(Red)` and its two choices offer, worked out here from the board alone
-/// (`RULES.md` §5.3 and R-18): `Fire(Red)` only for a Red token with an occupied neighbour,
-/// sources only the occupied neighbours of the firing token, destinations every space but
-/// the source and the full stacks.
-fn check_red_offers(state: &GameState) {
+/// Yellow and Sky have no ability yet. The Yellow and Sky pull requests delete this function and
+/// every use of it. It is written out here on purpose, apart from the engine's own list.
+fn available(color: Color) -> bool {
+    !matches!(color, Color::Yellow | Color::Sky)
+}
+
+fn top_of(state: &GameState, space: usize) -> Option<TokenId> {
+    state.stack(SpaceId::new(space).unwrap()).top()
+}
+
+fn height(state: &GameState, space: usize) -> usize {
+    state.stack(SpaceId::new(space).unwrap()).len()
+}
+
+/// The spaces touching `space` that have room for one more token.
+fn touching_with_room(state: &GameState, space: usize) -> Vec<usize> {
+    (0..SPACE_COUNT)
+        .filter(|&other| naive_touch(space, other))
+        .filter(|&other| height(state, other) < 3)
+        .collect()
+}
+
+/// The occupied spaces touching the Navy on `navy_space` whose top token can move one hex, leaving
+/// out the top token `skip` (the one already moved).
+fn navy_sources(state: &GameState, navy_space: usize, skip: Option<TokenId>) -> Vec<usize> {
+    occupied_touching(state, navy_space)
+        .into_iter()
+        .filter(|&space| skip.is_none() || top_of(state, space) != skip)
+        .filter(|&space| !touching_with_room(state, space).is_empty())
+        .collect()
+}
+
+/// The occupied spaces touching the Green on `green_space` whose top token is unfired and has an
+/// ability that exists.
+fn green_targets(state: &GameState, green_space: usize) -> Vec<usize> {
+    occupied_touching(state, green_space)
+        .into_iter()
+        .filter(|&space| {
+            let token = top_of(state, space).expect("an occupied space has a top token");
+            !state.fired_this_turn().contains(&token)
+                && token.kind().colors().iter().any(|&c| available(c))
+        })
+        .collect()
+}
+
+fn occupied_count(state: &GameState) -> usize {
+    (0..SPACE_COUNT)
+        .filter(|&space| height(state, space) > 0)
+        .count()
+}
+
+/// Whether `token`, wherever it is, has something to act on with the ability of `color`
+/// (`RULES.md` §5.3).
+fn has_target(state: &GameState, token: TokenId, color: Color) -> bool {
+    let space = space_of(state, token);
+    match color {
+        Color::Red => !occupied_touching(state, space).is_empty(),
+        Color::Navy => !navy_sources(state, space, None).is_empty(),
+        Color::Purple => occupied_count(state) >= 2,
+        Color::Green => !green_targets(state, space).is_empty(),
+        Color::Yellow | Color::Sky => false,
+    }
+}
+
+/// What every ability phase offers, worked out here from the board alone (`RULES.md` §5, §5.3,
+/// R-17 to R-20, R-30). `AfterPlace` offers `Fire` for exactly the colors of the token that are
+/// available, unfired and have something to act on. Sources, destinations and targets follow
+/// each ability's rule. `NavySecondSource` needs the token the first move took, which only
+/// [`GameChecker`] knows, so it is checked there.
+fn check_ability_offers(state: &GameState) {
     let legal = state.legal_actions();
     let offered_spaces: Vec<usize> = legal
         .iter()
@@ -100,23 +182,31 @@ fn check_red_offers(state: &GameState) {
             _ => None,
         })
         .collect();
+    let only_spaces = |what: &str| {
+        assert_eq!(
+            legal.len(),
+            offered_spaces.len(),
+            "{what}: only spaces are offered"
+        );
+    };
     match state.phase() {
         Phase::AfterPlace => {
             let token = state.firing().expect("after placing, a token may fire");
-            let can_fire_red = token.kind().colors().contains(&Color::Red)
-                && !state.fired_this_turn().contains(&token)
-                && !occupied_touching(state, space_of(state, token)).is_empty();
-            let fires: Vec<Action> = legal
-                .iter()
-                .copied()
-                .filter(|a| matches!(a, Action::Fire(_)))
-                .collect();
-            let expected = if can_fire_red {
-                vec![Action::Fire(Color::Red)]
-            } else {
-                vec![]
-            };
-            assert_eq!(fires, expected, "Fire is offered wrongly for {token:?}");
+            let mut colors: Vec<Color> = token.kind().colors().to_vec();
+            colors.sort();
+            let mut expected = vec![Action::Done];
+            expected.extend(
+                colors
+                    .into_iter()
+                    .filter(|&color| available(color))
+                    .filter(|_| !state.fired_this_turn().contains(&token))
+                    .filter(|&color| has_target(state, token, color))
+                    .map(Action::Fire),
+            );
+            assert_eq!(
+                legal, expected,
+                "the offers after placing {token:?} are wrong"
+            );
         }
         Phase::RedSource => {
             let token = state.firing().expect("a Red is firing");
@@ -125,19 +215,76 @@ fn check_red_offers(state: &GameState) {
                 occupied_touching(state, space_of(state, token)),
                 "the Red sources are not the occupied neighbours"
             );
-            assert_eq!(legal.len(), offered_spaces.len(), "only spaces are offered");
+            only_spaces("Red source");
         }
         Phase::RedDestination => {
             let source = state.source().expect("a source was chosen").index();
             let expected: Vec<usize> = (0..SPACE_COUNT)
                 .filter(|&i| i != source)
-                .filter(|&i| state.stack(SpaceId::new(i).unwrap()).len() < 3)
+                .filter(|&i| height(state, i) < 3)
                 .collect();
             assert_eq!(
                 offered_spaces, expected,
                 "the Red destinations are not every space but the source and full stacks"
             );
-            assert_eq!(legal.len(), offered_spaces.len(), "only spaces are offered");
+            only_spaces("Red destination");
+        }
+        Phase::NavyFirstSource => {
+            let token = state.firing().expect("a Navy is firing");
+            let expected = navy_sources(state, space_of(state, token), None);
+            assert!(
+                !expected.is_empty(),
+                "a Navy was fired with nothing to move"
+            );
+            assert_eq!(offered_spaces, expected, "the first Navy sources are wrong");
+            only_spaces("Navy first source");
+        }
+        Phase::NavyFirstDestination | Phase::NavySecondDestination => {
+            let source = state.source().expect("a source was chosen").index();
+            assert_eq!(
+                offered_spaces,
+                touching_with_room(state, source),
+                "the Navy destinations are not the spaces touching the source with room"
+            );
+            only_spaces("Navy destination");
+        }
+        Phase::PurpleFirst => {
+            let expected: Vec<usize> = (0..SPACE_COUNT).filter(|&i| height(state, i) > 0).collect();
+            assert_eq!(
+                offered_spaces, expected,
+                "Purple must offer every occupied space"
+            );
+            only_spaces("Purple first");
+        }
+        Phase::PurpleSecond => {
+            let source = state.source().expect("a first space was chosen").index();
+            let expected: Vec<usize> = (0..SPACE_COUNT)
+                .filter(|&i| i != source && height(state, i) > 0)
+                .collect();
+            assert_eq!(
+                offered_spaces, expected,
+                "Purple must offer every other occupied space"
+            );
+            only_spaces("Purple second");
+        }
+        Phase::GreenTarget => {
+            let token = state.firing().expect("a Green is firing");
+            let expected = green_targets(state, space_of(state, token));
+            assert!(!expected.is_empty(), "a Green was fired with no target");
+            assert_eq!(offered_spaces, expected, "the Green targets are wrong");
+            only_spaces("Green target");
+        }
+        Phase::GreenAbility => {
+            let token = state.firing().expect("a hybrid is being fired");
+            let mut colors: Vec<Color> = token.kind().colors().to_vec();
+            colors.sort();
+            let expected: Vec<Action> = colors
+                .into_iter()
+                .filter(|&color| available(color))
+                .map(Action::Fire)
+                .collect();
+            assert!(!expected.is_empty(), "a hybrid with no ability was fired");
+            assert_eq!(legal, expected, "the hybrid's abilities are wrong");
         }
         _ => {}
     }
@@ -261,6 +408,20 @@ pub struct GameChecker {
     scored_after_red_move: usize,
     /// The tokens fired this turn, kept here so L9 does not rely on the engine's own list.
     fired: Vec<TokenId>,
+    fire_navys: usize,
+    fire_purples: usize,
+    fire_greens: usize,
+    /// The token a Navy moved first this turn, and the token that move uncovered, if any.
+    navy_first_moved: Option<TokenId>,
+    navy_uncovered: Option<TokenId>,
+    navy_second_moves: usize,
+    navy_second_uncovered: usize,
+    /// Green target choices so far this turn.
+    green_links: usize,
+    green_chains_of_two: usize,
+    longest_green_chain: usize,
+    hybrid_choices: usize,
+    green_fires_with_nothing: usize,
 }
 
 impl GameChecker {
@@ -269,7 +430,10 @@ impl GameChecker {
         self.actions += 1;
         let mover = before.to_move();
         self.check_l6_board_changes(before, action, after);
-        self.check_abilities(before, action);
+        self.check_abilities(before, action, after);
+        if after.phase() == Phase::NavySecondSource {
+            self.check_navy_second_offers(after);
+        }
 
         // L12: every turn starts with a pull that takes a token, and the game is short.
         if before.phase() == Phase::TurnStart {
@@ -304,6 +468,9 @@ impl GameChecker {
             // The fired list is cleared when the turn passes.
             self.fired.clear();
             self.red_moved_this_turn = false;
+            self.navy_first_moved = None;
+            self.navy_uncovered = None;
+            self.green_links = 0;
 
             // L10: right after REFRESH the player holds a full hand, or the deck is empty.
             let hand = after.hand(mover).len();
@@ -388,8 +555,9 @@ impl GameChecker {
     }
 
     /// L6: the only things an action does to the board are to place the held token on top of
-    /// a stack, and, in a Red's destination step, to move the top token of one stack onto the top
-    /// of another. The expected board is built from `before` alone.
+    /// a stack, to move the top token of one stack onto the top of another (a Red's or a Navy's
+    /// destination step), and to swap the top tokens of two stacks (Purple's second choice). The
+    /// expected board is built from `before` alone.
     fn check_l6_board_changes(&self, before: &GameState, action: Action, after: &GameState) {
         let mut expected = board_of(before);
         match (before.phase(), action) {
@@ -397,13 +565,28 @@ impl GameChecker {
                 let held = *before.held().last().expect("a token is held when placing");
                 expected[space.index()].push(held);
             }
-            (Phase::RedDestination, Action::Space(destination)) => {
+            (
+                Phase::RedDestination | Phase::NavyFirstDestination | Phase::NavySecondDestination,
+                Action::Space(destination),
+            ) => {
                 let source = before.source().expect("a destination follows a source");
                 assert_ne!(source, destination, "L6: a token moved onto its own space");
                 let moved = expected[source.index()]
                     .pop()
                     .expect("L6: a token was taken from an empty space");
                 expected[destination.index()].push(moved);
+            }
+            (Phase::PurpleSecond, Action::Space(second)) => {
+                let first = before.source().expect("a second space follows a first");
+                assert_ne!(first, second, "L6: a token was swapped with itself");
+                let a = expected[first.index()]
+                    .pop()
+                    .expect("L6: a token was taken from an empty space");
+                let b = expected[second.index()]
+                    .pop()
+                    .expect("L6: a token was taken from an empty space");
+                expected[first.index()].push(b);
+                expected[second.index()].push(a);
             }
             _ => {}
         }
@@ -415,8 +598,9 @@ impl GameChecker {
         );
     }
 
-    /// L7 and L9 for the step that fires or moves, plus the counts for the variety asserts.
-    fn check_abilities(&mut self, before: &GameState, action: Action) {
+    /// L7 and L9 for the step that fires, targets or moves, plus the counts for the variety
+    /// asserts.
+    fn check_abilities(&mut self, before: &GameState, action: Action, after: &GameState) {
         match (before.phase(), action) {
             (Phase::AfterPlace, Action::Fire(color)) => {
                 let token = before.firing().expect("a token is being fired");
@@ -426,8 +610,45 @@ impl GameChecker {
                     "L9: {token:?} was fired twice in one turn"
                 );
                 self.fired.push(token);
-                if color == Color::Red {
-                    self.fire_reds += 1;
+                match color {
+                    Color::Red => self.fire_reds += 1,
+                    Color::Navy => self.fire_navys += 1,
+                    Color::Purple => self.fire_purples += 1,
+                    Color::Green => self.fire_greens += 1,
+                    Color::Yellow | Color::Sky => {
+                        panic!("{color:?} was fired, but it has no ability yet")
+                    }
+                }
+            }
+            (Phase::GreenTarget, Action::Space(target)) => {
+                let green = before.firing().expect("a Green is firing");
+                // L7: the target was adjacent to the Green that fired it.
+                assert!(
+                    naive_touch(space_of(before, green), target.index()),
+                    "L7: a Green fired the token on space {}, which is not adjacent to its own \
+                     space",
+                    target.index()
+                );
+                let token = top_of(before, target.index()).expect("a target is a token");
+                // L9: the target had not been fired, and is fired from now on.
+                assert!(
+                    !self.fired.contains(&token),
+                    "L9: {token:?} was fired twice in one turn"
+                );
+                self.fired.push(token);
+                self.green_links += 1;
+                self.longest_green_chain = self.longest_green_chain.max(self.green_links);
+                if self.green_links == 2 {
+                    self.green_chains_of_two += 1;
+                }
+                if after.phase() == Phase::Score {
+                    self.green_fires_with_nothing += 1;
+                }
+            }
+            (Phase::GreenAbility, Action::Fire(_)) => {
+                self.hybrid_choices += 1;
+                if after.phase() == Phase::Score {
+                    self.green_fires_with_nothing += 1;
                 }
             }
             (Phase::RedDestination, Action::Space(destination)) => {
@@ -446,8 +667,64 @@ impl GameChecker {
                     self.red_onto_firing += 1;
                 }
             }
+            (
+                Phase::NavyFirstDestination | Phase::NavySecondDestination,
+                Action::Space(destination),
+            ) => {
+                let first = before.phase() == Phase::NavyFirstDestination;
+                let navy = before.firing().expect("a Navy is firing");
+                let navy_space = space_of(before, navy);
+                let source = before.source().expect("a source was chosen").index();
+                // L7: the token was adjacent to the Navy, and it moves exactly one hex.
+                assert!(
+                    naive_touch(navy_space, source),
+                    "L7: a Navy moved the token on space {source}, which is not adjacent to its \
+                     own space {navy_space}"
+                );
+                assert!(
+                    naive_touch(source, destination.index()),
+                    "L7: a Navy moved a token from space {source} to space {}, which is not \
+                     exactly one hex",
+                    destination.index()
+                );
+                let stack = board_of(before)[source].clone();
+                let moved = *stack.last().expect("a Navy moves a top token");
+                if first {
+                    self.navy_first_moved = Some(moved);
+                    // The token under the one that moved, if any, is uncovered.
+                    self.navy_uncovered = stack.len().checked_sub(2).map(|i| stack[i]);
+                } else {
+                    // R-17: never the same token twice.
+                    assert_ne!(
+                        Some(moved),
+                        self.navy_first_moved,
+                        "R-17: a Navy moved the same token twice"
+                    );
+                    self.navy_second_moves += 1;
+                    if Some(moved) == self.navy_uncovered {
+                        self.navy_second_uncovered += 1;
+                    }
+                }
+            }
             _ => {}
         }
+    }
+
+    /// What `NavySecondSource` offers: the adjacent top tokens that can move, except the one
+    /// that moved first, then `Done`.
+    fn check_navy_second_offers(&self, state: &GameState) {
+        let navy = state.firing().expect("a Navy is firing");
+        let first = self.navy_first_moved.expect("a first token has moved");
+        let mut expected: Vec<Action> = navy_sources(state, space_of(state, navy), Some(first))
+            .into_iter()
+            .map(|i| Action::Space(SpaceId::new(i).unwrap()))
+            .collect();
+        expected.push(Action::Done);
+        assert_eq!(
+            state.legal_actions(),
+            expected,
+            "the second Navy sources are wrong"
+        );
     }
 
     /// The report for a game that has ended. Panics if it has not.
@@ -467,6 +744,15 @@ impl GameChecker {
             fire_reds: self.fire_reds,
             red_onto_firing: self.red_onto_firing,
             scored_after_red_move: self.scored_after_red_move,
+            fire_navys: self.fire_navys,
+            fire_purples: self.fire_purples,
+            fire_greens: self.fire_greens,
+            navy_second_moves: self.navy_second_moves,
+            navy_second_uncovered: self.navy_second_uncovered,
+            green_chains_of_two: self.green_chains_of_two,
+            longest_green_chain: self.longest_green_chain,
+            hybrid_choices: self.hybrid_choices,
+            green_fires_with_nothing: self.green_fires_with_nothing,
         }
     }
 }

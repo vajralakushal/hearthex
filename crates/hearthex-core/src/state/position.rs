@@ -248,6 +248,7 @@ impl Position {
             fired: Vec::new(),
             firing: None,
             source: None,
+            navy_moved: None,
             end_triggered,
             rng: seeded(self.seed),
         })

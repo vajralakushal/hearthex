@@ -1,12 +1,13 @@
 //! The turn: which actions are legal, and what each one does (`RULES.md` §4, §7 and §9).
 //!
-//! This covers a game whose only ability is Red's, without coins, so it offers `Fire` only for
-//! Red and no `SpendCoin`, `BottomCard` or `PickToken`.
+//! This covers a game with the Red, Navy, Purple and Green abilities and no coins, so it offers
+//! `Fire` only for those four colors and no `SpendCoin`, `BottomCard` or `PickToken`.
 //!
-//! Firing is built for every ability to share. `firing` is the token whose ability is on offer,
-//! `can_fire` says whether a color's `Fire` is offered for it, and `fired` is the list that keeps
-//! a token from firing twice (R-14). A later ability adds its own arm to `can_fire` and its own
-//! phases, and a Green will point `firing` at the token it fires.
+//! Firing is shared by every ability. `firing` is the token whose ability is on offer or being
+//! used, `has_effect` says whether a color's ability has anything to act on, `can_fire` says
+//! whether `Fire` is offered for the token just placed, and `fired` is the list that keeps a
+//! token from firing twice (R-14). A Green points `firing` at the token it fires, so the chain
+//! carries on from that token's own position (§5.1).
 
 use super::{pull, GameState, StackFull};
 use crate::action::Action;
@@ -15,7 +16,14 @@ use crate::geometry::neighbours;
 use crate::ids::{Color, SpaceId, SPACE_COUNT};
 use crate::matcher::find_match;
 use crate::phase::Phase;
+use crate::token::TokenId;
 use std::array;
+
+/// Whether the ability of `color` exists yet. The Yellow and Sky pull requests delete this
+/// function, and with it every check of it below.
+fn is_implemented(color: Color) -> bool {
+    !matches!(color, Color::Yellow | Color::Sky)
+}
 
 /// `apply` was given an action that is not legal right now. The state was left as it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,14 +51,40 @@ impl GameState {
             (Phase::Place, Action::Space(space)) => {
                 !self.held.is_empty() && self.stack(space).len() < components().max_stack_height
             }
-            (Phase::AfterPlace | Phase::Score | Phase::LastChance, Action::Done) => true,
+            (
+                Phase::AfterPlace | Phase::NavySecondSource | Phase::Score | Phase::LastChance,
+                Action::Done,
+            ) => true,
             (Phase::AfterPlace, Action::Fire(color)) => self.can_fire(color),
+            (Phase::GreenAbility, Action::Fire(color)) => {
+                is_implemented(color)
+                    && self
+                        .firing
+                        .is_some_and(|token| token.kind().colors().contains(&color))
+            }
             (Phase::RedSource, Action::Space(space)) => self
                 .firing_space()
                 .is_some_and(|firing| self.occupied_neighbours(firing).any(|n| n == space)),
             (Phase::RedDestination, Action::Space(space)) => {
                 self.source != Some(space)
                     && self.stack(space).len() < components().max_stack_height
+            }
+            (Phase::NavyFirstSource, Action::Space(space)) => {
+                self.navy_sources(None).any(|source| source == space)
+            }
+            (Phase::NavySecondSource, Action::Space(space)) => self
+                .navy_sources(self.navy_moved)
+                .any(|source| source == space),
+            (Phase::NavyFirstDestination | Phase::NavySecondDestination, Action::Space(space)) => {
+                self.source
+                    .is_some_and(|source| self.navy_destinations(source).any(|d| d == space))
+            }
+            (Phase::PurpleFirst, Action::Space(space)) => !self.stack(space).is_empty(),
+            (Phase::PurpleSecond, Action::Space(space)) => {
+                self.source != Some(space) && !self.stack(space).is_empty()
+            }
+            (Phase::GreenTarget, Action::Space(space)) => {
+                self.green_targets().any(|target| target == space)
             }
             (Phase::Score | Phase::LastChance, Action::ScoreCard(card)) => {
                 self.hand(self.to_move).contains(&card)
@@ -60,19 +94,106 @@ impl GameState {
         }
     }
 
-    /// Whether `Fire(color)` is offered for the token in `firing` (`RULES.md` §5.3, R-20): it
-    /// has that color, it has not fired this turn (R-14), and the ability would do something.
+    /// Whether `Fire(color)` is offered for the token just placed (`RULES.md` §5.3, R-20): it has
+    /// that color, it has not fired this turn (R-14), the ability exists, and it would do
+    /// something.
     fn can_fire(&self, color: Color) -> bool {
         let Some(token) = self.firing else {
             return false;
         };
         let has_color = token.kind().colors().contains(&color);
         let unfired = !self.fired.contains(&token);
-        let has_effect = color == Color::Red
-            && self
+        has_color && unfired && is_implemented(color) && self.has_effect(color)
+    }
+
+    /// Whether the ability of `color`, used by the token in `firing`, has something to act on
+    /// (`RULES.md` §5.3). A Green fires a token without asking whether that token has an effect
+    /// (R-30), so this is not what limits a Green's targets.
+    fn has_effect(&self, color: Color) -> bool {
+        match color {
+            Color::Red => self
                 .firing_space()
-                .is_some_and(|space| self.occupied_neighbours(space).next().is_some());
-        has_color && unfired && has_effect
+                .is_some_and(|space| self.occupied_neighbours(space).next().is_some()),
+            Color::Navy => self.navy_sources(None).next().is_some(),
+            // The board always holds at least two tokens in a real game. A built position with
+            // fewer has nothing to swap, so Purple is not offered there.
+            Color::Purple => self.board.iter().filter(|stack| !stack.is_empty()).count() >= 2,
+            Color::Green => self.green_targets().next().is_some(),
+            Color::Yellow | Color::Sky => false,
+        }
+    }
+
+    /// The spaces touching `source` with room for one more token (R-17).
+    fn navy_destinations(&self, source: SpaceId) -> impl Iterator<Item = SpaceId> + '_ {
+        neighbours(source)
+            .iter()
+            .copied()
+            .filter(|&near| self.stack(near).len() < components().max_stack_height)
+    }
+
+    /// The occupied spaces touching the Navy whose top token has somewhere to go, leaving out the
+    /// top token `moved` if there is one. Adjacency is measured from the Navy's own space, even
+    /// when a token lies on top of it.
+    fn navy_sources(&self, moved: Option<TokenId>) -> impl Iterator<Item = SpaceId> + '_ {
+        self.firing_space()
+            .into_iter()
+            .flat_map(move |space| self.occupied_neighbours(space))
+            .filter(move |&source| self.stack(source).top() != moved)
+            .filter(|&source| self.navy_destinations(source).next().is_some())
+    }
+
+    /// The occupied spaces touching the Green whose top token is unfired and has an ability that
+    /// exists (§5.1). What that ability could do is not asked (R-30).
+    fn green_targets(&self) -> impl Iterator<Item = SpaceId> + '_ {
+        self.firing_space()
+            .into_iter()
+            .flat_map(move |space| self.occupied_neighbours(space))
+            .filter(|&target| {
+                self.stack(target).top().is_some_and(|token| {
+                    !self.fired.contains(&token)
+                        && token.kind().colors().iter().any(|&c| is_implemented(c))
+                })
+            })
+    }
+
+    /// Start the ability of `color` for the token in `firing`, or move on to scoring if it has
+    /// nothing to act on. A token the player placed only gets here when `Fire` was offered, so
+    /// the second case is a Green's target with nothing to do (R-30).
+    fn use_ability(&mut self, color: Color) {
+        let first_phase = match color {
+            Color::Red => Some(Phase::RedSource),
+            Color::Navy => Some(Phase::NavyFirstSource),
+            Color::Purple => Some(Phase::PurpleFirst),
+            Color::Green => Some(Phase::GreenTarget),
+            Color::Yellow | Color::Sky => None,
+        };
+        match first_phase {
+            Some(phase) if self.has_effect(color) => self.phase = phase,
+            _ => self.start_scoring(),
+        }
+    }
+
+    /// Take the top token off the stack in `source`, put it on top of `destination`, and forget
+    /// `source`. Returns the token that moved.
+    fn move_top(&mut self, destination: SpaceId) -> Result<TokenId, IllegalAction> {
+        let source = self.source.take().ok_or(IllegalAction)?;
+        let token = self.board[source.index()].pop().ok_or(IllegalAction)?;
+        self.board[destination.index()]
+            .push(token)
+            .map_err(|StackFull| IllegalAction)?;
+        Ok(token)
+    }
+
+    /// Swap the top tokens of the two stacks. Each stack keeps its height.
+    fn swap_tops(&mut self, a: SpaceId, b: SpaceId) -> Result<(), IllegalAction> {
+        let from_a = self.board[a.index()].pop().ok_or(IllegalAction)?;
+        let from_b = self.board[b.index()].pop().ok_or(IllegalAction)?;
+        self.board[a.index()]
+            .push(from_b)
+            .map_err(|StackFull| IllegalAction)?;
+        self.board[b.index()]
+            .push(from_a)
+            .map_err(|StackFull| IllegalAction)
     }
 
     /// The space the firing token is on. It may be anywhere in its stack, since a token can
@@ -97,6 +218,7 @@ impl GameState {
     fn start_scoring(&mut self) {
         self.firing = None;
         self.source = None;
+        self.navy_moved = None;
         self.phase = Phase::Score;
     }
 
@@ -124,22 +246,54 @@ impl GameState {
                 self.phase = Phase::AfterPlace;
             }
             (Phase::AfterPlace, Action::Done) => self.start_scoring(),
-            (Phase::AfterPlace, Action::Fire(Color::Red)) => {
+            (Phase::AfterPlace, Action::Fire(color)) => {
                 let token = self.firing.ok_or(IllegalAction)?;
                 self.fired.push(token);
-                self.phase = Phase::RedSource;
+                self.use_ability(color);
             }
+            (Phase::GreenAbility, Action::Fire(color)) => self.use_ability(color),
             (Phase::RedSource, Action::Space(space)) => {
                 self.source = Some(space);
                 self.phase = Phase::RedDestination;
             }
             (Phase::RedDestination, Action::Space(destination)) => {
-                let source = self.source.ok_or(IllegalAction)?;
-                let token = self.board[source.index()].pop().ok_or(IllegalAction)?;
-                self.board[destination.index()]
-                    .push(token)
-                    .map_err(|StackFull| IllegalAction)?;
+                self.move_top(destination)?;
                 self.start_scoring();
+            }
+            (Phase::NavyFirstSource, Action::Space(space)) => {
+                self.source = Some(space);
+                self.phase = Phase::NavyFirstDestination;
+            }
+            (Phase::NavyFirstDestination, Action::Space(destination)) => {
+                self.navy_moved = Some(self.move_top(destination)?);
+                self.phase = Phase::NavySecondSource;
+            }
+            (Phase::NavySecondSource, Action::Space(space)) => {
+                self.source = Some(space);
+                self.phase = Phase::NavySecondDestination;
+            }
+            (Phase::NavySecondDestination, Action::Space(destination)) => {
+                self.move_top(destination)?;
+                self.start_scoring();
+            }
+            (Phase::NavySecondSource, Action::Done) => self.start_scoring(),
+            (Phase::PurpleFirst, Action::Space(space)) => {
+                self.source = Some(space);
+                self.phase = Phase::PurpleSecond;
+            }
+            (Phase::PurpleSecond, Action::Space(second)) => {
+                let first = self.source.take().ok_or(IllegalAction)?;
+                self.swap_tops(first, second)?;
+                self.start_scoring();
+            }
+            (Phase::GreenTarget, Action::Space(target)) => {
+                let token = self.stack(target).top().ok_or(IllegalAction)?;
+                self.fired.push(token);
+                self.firing = Some(token);
+                match token.kind().colors() {
+                    [color] => self.use_ability(*color),
+                    _ => self.phase = Phase::GreenAbility,
+                }
             }
             (Phase::Score | Phase::LastChance, Action::ScoreCard(card)) => {
                 let player = self.to_move.index();

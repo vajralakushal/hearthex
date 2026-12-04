@@ -102,8 +102,12 @@ pub struct GameState {
     /// `Fire` is chosen, then the token that fired. It stays this token even if another token
     /// lands on it. `None` outside the part of a turn between placing and scoring.
     firing: Option<TokenId>,
-    /// A Red's chosen source space, between choosing it and choosing where the token goes.
+    /// The space chosen first by an ability that takes two choices to finish: a Red's or a Navy's
+    /// source, between choosing it and choosing where the token goes, and Purple's first space.
     source: Option<SpaceId>,
+    /// The token a Navy moved first, from its first destination until the turn goes to scoring.
+    /// The second move may not take it again (R-17).
+    navy_moved: Option<TokenId>,
     /// The last token was pulled or the last goal card was drawn (`RULES.md` §7, R-23). The
     /// player to move finishes their turn, then the opponent gets the last chance.
     end_triggered: bool,
@@ -182,6 +186,7 @@ impl GameState {
             fired: Vec::new(),
             firing: None,
             source: None,
+            navy_moved: None,
             end_triggered: false,
             rng,
         }
@@ -256,7 +261,8 @@ impl GameState {
         self.firing
     }
 
-    /// The space whose top token a Red has chosen to move, while it waits for a destination.
+    /// The space an ability has chosen and is waiting to finish with: the token a Red or a Navy
+    /// moves, while it waits for a destination, or the first space Purple swaps.
     pub fn source(&self) -> Option<SpaceId> {
         self.source
     }
