@@ -10,7 +10,8 @@
 //! The coin is spent by the same uniform policy as every other action, so it is spent early and
 //! often. L8 (one coin per turn, the last chance counting as a turn) is checked for every coin,
 //! and L3 and L4 are checked through `Bottom` against the checker's own model of the deck order,
-//! the hands and the coins. L17 and L18 are about `observation`, which does not exist yet.
+//! the hands and the coins. L17 (no peeking) is checked at every state of 300 further random
+//! games, for both players. L18 is checked in `tests/bot.rs`.
 
 mod common;
 #[path = "common/lcg.rs"]
@@ -23,7 +24,10 @@ mod play;
 mod turn_laws;
 
 use common::laws::check_all;
-use hearthex_core::{Action, GameState, Outcome, Phase, Player};
+use hearthex_core::{
+    components, goal_card, Action, CardId, GameState, HeldTokens, Observation, Outcome, Phase,
+    Player, SpaceId, TokenKind, CARD_COUNT, PLAYER_COUNT, SPACE_COUNT, TOKEN_KIND_COUNT,
+};
 use lcg::Lcg;
 use std::collections::HashSet;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -376,5 +380,276 @@ fn coin_shy_random_games_obey_every_law_and_spend_coins_late() {
     assert!(
         games_with_unspent_coins > 0,
         "every game spent every coin, so this policy is not shy"
+    );
+}
+
+// ---- L17 and the observation, at every state of random games ---------------------------------
+
+/// The games played for the L17 checks. Each state of each game is checked for both players and
+/// for two reshuffle seeds, so this is far fewer than the games above.
+const L17_GAMES: u64 = 300;
+
+/// What the L17 checker keeps track of by watching the actions, without asking the engine: the
+/// cards each player has put on the bottom, in order, and whether the player to move has spent a
+/// coin this turn.
+#[derive(Default)]
+struct Watched {
+    bottomed: [Vec<CardId>; PLAYER_COUNT],
+    coin_spent: bool,
+}
+
+impl Watched {
+    fn watch(&mut self, before: &GameState, action: Action) {
+        match action {
+            Action::BottomCard(card) => self.bottomed[before.to_move().index()].push(card),
+            Action::SpendCoin => self.coin_spent = true,
+            Action::Done if before.phase() == Phase::Score => self.coin_spent = false,
+            _ => {}
+        }
+    }
+}
+
+fn board_kinds(state: &GameState) -> Vec<Vec<TokenKind>> {
+    (0..SPACE_COUNT)
+        .map(|i| {
+            let space = SpaceId::new(i).unwrap();
+            let tokens = state.stack(space).tokens();
+            tokens.iter().map(|t| t.kind()).collect()
+        })
+        .collect()
+}
+
+/// The points on a player's scored cards, coins left out.
+fn points_on_cards(state: &GameState, player: Player) -> usize {
+    state
+        .scored(player)
+        .iter()
+        .map(|&card| usize::from(goal_card(card).points))
+        .sum()
+}
+
+/// Everything the observation of `viewer` should say, worked out from the accessors and from what
+/// was watched, and compared field by field with what the engine produced.
+fn assert_observation_is_right(state: &GameState, viewer: Player, watched: &Watched) {
+    let o: Observation = state.observation(viewer);
+    assert_eq!(o.viewer, viewer);
+    assert_eq!(o.to_move, state.to_move());
+    assert_eq!(o.first_player, state.first_player());
+    assert_eq!(o.phase, state.phase());
+    assert_eq!(o.end_triggered, state.end_triggered());
+    assert_eq!(o.coin_spent_this_turn, watched.coin_spent);
+
+    // The board, with a token's fired flag read from the list of tokens fired this turn.
+    for (index, stack) in o.board.iter().enumerate() {
+        let tokens = state.stack(SpaceId::new(index).unwrap()).tokens();
+        assert_eq!(stack.len(), tokens.len());
+        for (seen, token) in stack.iter().zip(tokens) {
+            assert_eq!(seen.kind, token.kind());
+            assert_eq!(
+                seen.fired_this_turn,
+                state.fired_this_turn().contains(token)
+            );
+        }
+    }
+
+    // A Sky's three tokens, while it is to pick, are hidden from the other player, and counted in
+    // that player's bag.
+    let three_hidden = state.held().len() == 3 && state.to_move() != viewer;
+    let mut held: Vec<TokenKind> = state.held().iter().map(|t| t.kind()).collect();
+    let mut bag = [0; TOKEN_KIND_COUNT];
+    for token in state.bag() {
+        bag[token.kind().index()] += 1;
+    }
+    if three_hidden {
+        assert_eq!(o.held, HeldTokens::Hidden(3));
+        for kind in &held {
+            bag[kind.index()] += 1;
+        }
+    } else {
+        held.sort();
+        assert_eq!(o.held, HeldTokens::Seen(held));
+    }
+    assert_eq!(o.bag, bag);
+    let mut extras = [0; TOKEN_KIND_COUNT];
+    for token in state.extras() {
+        extras[token.kind().index()] += 1;
+    }
+    assert_eq!(o.extras, extras);
+
+    for player in Player::ALL {
+        let i = player.index();
+        let points = points_on_cards(state, player);
+        assert_eq!(o.coins[i], state.coins(player));
+        assert_eq!(o.coins_spent[i], state.coins_spent(player));
+        assert_eq!(o.hand_sizes[i], state.hand(player).len());
+        assert_eq!(o.scored[i], state.scored(player));
+        assert_eq!(o.card_points[i], points);
+        let total = points + state.coins(player) * components().coin_value;
+        assert_eq!(o.scores[i], total);
+        assert_eq!(o.score_text(player), format!("{points}({total})"));
+    }
+    assert_eq!(o.deck_size, state.deck().len());
+    assert_eq!(o.hand, state.hand(viewer));
+    assert_eq!(o.bottomed, watched.bottomed[viewer.index()]);
+
+    // Goal cards not yet seen: all 42, less the viewer's hand, both scored piles, and the cards
+    // the viewer put on the bottom.
+    let mut seen = [false; CARD_COUNT + 1];
+    for &card in state.hand(viewer) {
+        seen[card.number()] = true;
+    }
+    for player in Player::ALL {
+        for &card in state.scored(player) {
+            seen[card.number()] = true;
+        }
+    }
+    for &card in &watched.bottomed[viewer.index()] {
+        seen[card.number()] = true;
+    }
+    let unseen: Vec<CardId> = (1..=CARD_COUNT)
+        .filter(|&n| !seen[n])
+        .filter_map(CardId::new)
+        .collect();
+    assert_eq!(o.unseen_cards(), unseen);
+}
+
+/// How often the reshuffles changed what they are meant to change, and how often they could have.
+#[derive(Default)]
+struct Changes {
+    hand_chances: usize,
+    hand_changed: usize,
+    deck_chances: usize,
+    deck_changed: usize,
+    bag_chances: usize,
+    bag_changed: usize,
+    sky_chances: usize,
+    sky_changed: usize,
+    checked_states: usize,
+}
+
+/// L17 at one state: for both viewers, a state reshuffled from two different seeds gives the same
+/// observation, still obeys L1 to L4, and shows the viewer the same public facts. Also checks
+/// that the observation itself is right.
+fn check_no_peeking(state: &GameState, watched: &Watched, salt: u64, changes: &mut Changes) {
+    for viewer in Player::ALL {
+        let opponent = viewer.other();
+        assert_observation_is_right(state, viewer, watched);
+        let seen = state.observation(viewer);
+        for k in 0..2 {
+            let again = state.with_hidden_reshuffled(viewer, salt * 2 + k);
+            changes.checked_states += 1;
+            assert_eq!(
+                again.observation(viewer),
+                seen,
+                "L17: the viewer saw a change"
+            );
+            check_all(&again);
+            assert_eq!(board_kinds(&again), board_kinds(state));
+            assert_eq!(again.hand(viewer), state.hand(viewer));
+            for player in Player::ALL {
+                assert_eq!(again.scored(player), state.scored(player));
+                assert_eq!(again.coins(player), state.coins(player));
+                assert_eq!(again.coins_spent(player), state.coins_spent(player));
+                assert_eq!(again.hand(player).len(), state.hand(player).len());
+            }
+            assert_eq!(again.deck().len(), state.deck().len());
+            assert_eq!(again.bag().len(), state.bag().len());
+            assert_eq!(again.extras(), state.extras());
+            assert_eq!(again.phase(), state.phase());
+            assert_eq!(again.fired_this_turn(), state.fired_this_turn());
+            if state.to_move() == viewer {
+                assert_eq!(again.legal_actions(), state.legal_actions());
+            }
+
+            // Does the reshuffle really deal the hidden things again? Count the times it could
+            // have, and the times it did.
+            if !state.hand(opponent).is_empty() && !state.deck().is_empty() {
+                changes.hand_chances += 1;
+                changes.hand_changed += usize::from(again.hand(opponent) != state.hand(opponent));
+            }
+            if state.deck().len() >= 2 {
+                changes.deck_chances += 1;
+                changes.deck_changed += usize::from(again.deck() != state.deck());
+            }
+            if state.bag().len() >= 2 {
+                changes.bag_chances += 1;
+                changes.bag_changed += usize::from(again.bag() != state.bag());
+            }
+            if state.held().len() == 3 && state.to_move() != viewer {
+                changes.sky_chances += 1;
+                changes.sky_changed += usize::from(again.held() != state.held());
+            }
+        }
+    }
+}
+
+#[test]
+fn l17_hidden_information_never_changes_what_a_player_sees() {
+    let mut changes = Changes::default();
+    let started = std::time::Instant::now();
+    for seed in 0..L17_GAMES {
+        let mut rng = policy_rng(seed ^ 0x17);
+        let mut watched = Watched::default();
+        let mut step = 0;
+        let start = GameState::new(seed);
+        check_no_peeking(&start, &watched, seed * 100_000, &mut changes);
+        // A failure names the seed, so it can be replayed on its own.
+        let played = catch_unwind(AssertUnwindSafe(|| {
+            play::play(seed, play::uniform(&mut rng), |before, action, after| {
+                step += 1;
+                watched.watch(before, action);
+                check_no_peeking(after, &watched, seed * 100_000 + step, &mut changes);
+            })
+        }));
+        if let Err(panic) = played {
+            eprintln!("the L17 game with seed {seed} failed at step {step}");
+            resume_unwind(panic);
+        }
+    }
+    println!(
+        "{L17_GAMES} games, {} reshuffled states checked in {:.1?}\n\
+         opponent's hand changed in {} of {}, deck in {} of {}, bag in {} of {}, a Sky's three \
+         in {} of {}",
+        changes.checked_states,
+        started.elapsed(),
+        changes.hand_changed,
+        changes.hand_chances,
+        changes.deck_changed,
+        changes.deck_chances,
+        changes.bag_changed,
+        changes.bag_chances,
+        changes.sky_changed,
+        changes.sky_chances,
+    );
+    // The reshuffle must really change what is hidden, or the checks above prove nothing. A
+    // reshuffle can leave a small pool as it was by chance, so the floor is half the chances.
+    for (what, changed, chances) in [
+        (
+            "opponent's hand",
+            changes.hand_changed,
+            changes.hand_chances,
+        ),
+        ("deck", changes.deck_changed, changes.deck_chances),
+        ("bag", changes.bag_changed, changes.bag_chances),
+    ] {
+        assert!(
+            chances >= 10_000,
+            "only {chances} states could change the {what}"
+        );
+        assert!(
+            changed * 2 >= chances,
+            "the {what} changed in only {changed} of {chances} reshuffles"
+        );
+    }
+    assert!(
+        changes.sky_chances >= 500,
+        "only {} states held a Sky's hidden three",
+        changes.sky_chances
+    );
+    assert!(
+        changes.sky_changed * 2 >= changes.sky_chances,
+        "a Sky's three changed in only {} of {} reshuffles",
+        changes.sky_changed,
+        changes.sky_chances
     );
 }
