@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hearthex-core"]
+members = ["crates/hearthex-core", "crates/hearthex-cli"]
 
 [workspace.package]
 version = "0.1.0"

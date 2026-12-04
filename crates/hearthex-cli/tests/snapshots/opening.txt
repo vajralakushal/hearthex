@@ -1,0 +1,25 @@
+
+                        0,-2            1,-2            2,-2
+                         .               .               .
+               -1,-1            0,-1            1,-1            2,-1
+                 .               S               N               .
+        -2,0            -1,0            0,0             1,0             2,0
+         .               Y               .               R               .
+                -2,1            -1,1            0,1             1,1
+                 .               G               P               .
+                        -2,2            -1,2            0,2
+                         .               .               .
+Legend: Y=yellow S=sky R=red N=navy P=purple G=green | R/G hybrid | top CAPS, under lower | *=fired
+Points You 0(3)  Bot 0(3)   Coins You 3  Bot 3   Hands You 2  Bot 2   Deck 38
+Bag 30: Y4 S4 R4 N4 P4 G4 | Y/R1 Y/S1 R/G1 N/P1 S/N1 P/G1
+Game end: not triggered
+Your goal cards:
+  #37  3 pts  3 Yellow in a triangle
+  #11  2 pts  Purple Purple Yellow in a line
+Scored  You: none
+Scored  Bot: none
+
+Start of your turn. Pull a token from the bag?
+   1) Pull a token from the bag  [Enter]
+   2) Spend a coin: draw 2 cards, then bottom the extras (-1 point)
+Type a number 1-2 | Enter = 1 | c coin | b board | ? help | q quit

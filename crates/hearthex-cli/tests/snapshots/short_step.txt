@@ -1,0 +1,5 @@
+Score a goal card that matches the board, or finish and end your turn.
+   1) Done scoring (end your turn)  [Enter]
+   2) Spend a coin: draw 2 cards, then bottom the extras (-1 point)
+Type a number 1-2 | Enter = 1 | c coin | b board | ? help | q quit
+>   You end your turn.
