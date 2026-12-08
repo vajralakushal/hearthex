@@ -572,6 +572,44 @@ fn case_5_refresh_after_a_coin_draws_from_whatever_the_deck_holds() {
 }
 
 #[test]
+fn r35_refresh_may_draw_back_a_card_the_player_bottomed() {
+    // R-35: a coin draws the last card of the deck, the player bottoms a card and scores a card,
+    // and REFRESH draws the card just bottomed back, because the bottom is now the whole deck.
+    // The hand is 2 at the start, the coin makes it 3, bottoming makes it 2, scoring makes it 1.
+    let mut state = deal(
+        red_red_green(score_phase()),
+        Two,
+        [&cards(&[1, 2]), &[]],
+        &cards(&[10]),
+    )
+    .build()
+    .unwrap();
+    go(&mut state, &[Action::SpendCoin]);
+    assert!(state.deck().is_empty(), "the coin drew the last card");
+    assert!(state.end_triggered(), "so the end is triggered (R-23)");
+
+    // Card 2 does not match the board. It goes to the bottom, and card 1 scores.
+    go(&mut state, &[bottom(2), Action::ScoreCard(card(1))]);
+    assert_eq!(state.hand(One), cards(&[10]));
+    assert_eq!(
+        state.deck(),
+        cards(&[2]),
+        "the bottomed card is the whole deck"
+    );
+
+    // REFRESH draws up to 2, and the only card there is is the one just bottomed.
+    go(&mut state, &[Action::Done]);
+    assert_eq!(state.hand(One), cards(&[10, 2]));
+    assert!(state.deck().is_empty());
+    assert_eq!(
+        state.phase(),
+        Phase::LastChance,
+        "the opponent's last chance"
+    );
+    assert_eq!(state.to_move(), Two);
+}
+
+#[test]
 fn case_5_with_cards_bottomed_the_opponent_may_spend_a_coin_on_the_last_chance() {
     let mut state = deal(
         score_phase(),

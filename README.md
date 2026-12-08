@@ -8,6 +8,22 @@ visitors play those bots.
 - `GOLDEN_SCENARIOS.md`: hand-checked situations with known outcomes.
 - `data/`: the board, the components and the 42 goal cards.
 - `crates/hearthex-core`: the engine (Rust).
+- `crates/hearthex-cli`: play against a bot in the terminal.
+
+## Play in the terminal
+
+```
+cargo play
+```
+
+You play Player One against a random bot. Each screen shows the question and a numbered menu. The board,
+scores and goal cards are printed at the start of your turn and again when they change. When the choices
+are spaces, each one shows its number on the board (`3:2,-2`): type that number, or the coordinate
+(`2,-2`). Enter alone picks the option marked `[Enter]`, `c` spends a coin, `b` shows the whole screen
+again, `?` shows help, `q` quits.
+
+`cargo play --seed 7` replays a seed, `--bot-seed N` sets the bot's choices, `--no-color` turns colour off
+(`NO_COLOR` and piped output do too). Without `--seed` one is picked and printed at the start and the end.
 
 ## Board coordinates
 
