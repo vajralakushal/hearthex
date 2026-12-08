@@ -542,10 +542,9 @@ fn case_5_the_turn_finishes_after_the_coin_took_the_last_card_in_the_middle_of_p
 
 #[test]
 fn case_5_refresh_after_a_coin_draws_from_whatever_the_deck_holds() {
-    // The reading to confirm with Kushal: §4.4 says REFRESH "draws nothing" after the coin took
-    // the last card. That is the usual result, as the hand is back at 2. Here P1 scores a card
-    // after the coin, so the hand is at 1 and REFRESH draws up to 2 from the bottomed cards, as
-    // §4.3 says, whatever the deck holds.
+    // R-35: after the coin took the last card, REFRESH usually draws nothing, as the hand is back
+    // at 2. Here P1 scores a card after the coin, so the hand is at 1 and REFRESH draws a
+    // bottomed card back (§4.3, §4.4 case 5).
     let mut state = deal(
         red_red_green(score_phase()),
         Two,
